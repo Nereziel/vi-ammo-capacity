@@ -1,0 +1,19 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Plugin version (e.g. 1.0.0)
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ inputs.release_version }}
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_version: ${{ inputs.release_version }}
