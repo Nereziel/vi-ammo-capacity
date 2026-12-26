@@ -9,7 +9,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ![GTA VI](https://img.shields.io/badge/GTA_VI-Story_Mode-8B5CF6?style=flat-square)
 ![Game Version](https://img.shields.io/badge/Game_Version-1.0.2.1-blue?style=flat-square)
 [![Plugin Version](https://img.shields.io/github/v/release/Nereziel/vi-ammo-capacity?style=flat-square)](https://github.com/Nereziel/vi-ammo-capacity/releases/latest)
-![VISE](https://img.shields.io/badge/Requires-VISE-orange?style=flat-square)
+[![VISE](https://img.shields.io/badge/Requires-VISE-orange?style=flat-square)](https://github.com/letilav0/VISE)
 
 ## Features
 
@@ -27,7 +27,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ## Requirements
 
 - GTA VI Story Mode **1.0.2.1**
-- VISE
+- [VISE](https://github.com/letilav0/VISE) ([Download](https://github.com/letilav0/VISE/releases/latest))
 
 ## Installation
 
