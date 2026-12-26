@@ -188,7 +188,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
           ## Installation
 
-          Requires GTA VI Story Mode 1.0.2.1 and VISE (Windows x64). Built against VISE SDK 1.0.1.
+          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.0.1.
 
           1. Make sure VISE is installed, then close the game.
           2. Download the versioned ZIP under **Assets** (not the source code archive).
