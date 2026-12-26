@@ -3,8 +3,22 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths:
+      - '**/*.cpp'
+      - '**/*.h'
+      - '**/*.hpp'
+      - 'vi-ammo-capacity.ini'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
   pull_request:
     branches: [main]
+    paths:
+      - '**/*.cpp'
+      - '**/*.h'
+      - '**/*.hpp'
+      - 'vi-ammo-capacity.ini'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -14,35 +28,72 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: windows-2022
-    env:
-      VISE_VERSION: '0.9.8'
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch pinned VISE SDK headers
-        uses: actions/checkout@v4
         with:
-          repository: letilav0/VISE
-          ref: v0.9.8
-          path: .vise
-          persist-credentials: false
-      - name: Build Windows x64 plugin
-        shell: cmd
+          fetch-depth: 0
+      - name: Determine version and required jobs
+        id: plan
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          if errorlevel 1 exit /b 1
-          mkdir dist
-          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /LD /I.vise\sdk\include vi-ammo-capacity.cpp /link /OUT:dist\vi-ammo-capacity.asi
-          if errorlevel 1 exit /b 1
-          copy vi-ammo-capacity.ini dist\
-          dumpbin /exports dist\vi-ammo-capacity.asi > exports.txt
-          findstr /C:"vise_plugin_init" exports.txt || exit /b 1
-          findstr /C:"vise_plugin_shutdown" exports.txt || exit /b 1
+          version=$(sed -n 's/.*PluginVersion = "\([^"]*\)".*/\1/p' vi-ammo-capacity.cpp)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid or missing PluginVersion in vi-ammo-capacity.cpp"
+            exit 1
+          fi
+          publish=false
+          build=true
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match PluginVersion $version"
+              exit 1
+            fi
+            publish=true
+          elif [[ -n "$REQUESTED_VERSION" ]]; then
+            if [[ "$REQUESTED_VERSION" != "$version" || "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "::error::Release requires main and requested version matching PluginVersion ($version); requested $REQUESTED_VERSION"
+              exit 1
+            fi
+            publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base="$BEFORE"
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base="$PR_BASE"; fi
+            # Fall back to a build if the previous revision is unavailable.
+            if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+              changed=$(git diff --no-renames --name-only "$base" HEAD)
+              if ! grep -Eq '\.(cpp|h|hpp)$|^\.github/workflows/(ci|release)\.yml$' <<< "$changed"; then
+                build=false
+              fi
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Plugin version: $version; build: $build; publish: $publish"
+      - name: Check release does not already exist
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release v$VERSION already exists. Bump PluginVersion before publishing again."
+            exit 1
+          fi
       - name: Validate default configuration
-        shell: pwsh
+        shell: bash
         run: |
-          @'
+          python3 - <<'PY'
           import configparser
           import pathlib
           import re
@@ -57,47 +108,88 @@ jobs:
           keys = set(re.findall(r'0x[0-9A-Fa-f]+,\s*"([^"]+)"', table))
           assert keys and set(c['ammo']) == keys
           assert all(1 <= int(v) <= ceiling for v in c['ammo'].values())
-          assert pathlib.Path('dist/vi-ammo-capacity.asi').stat().st_size > 0
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          PY
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: windows-2022
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned VISE SDK headers
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: v1.0.1
+          path: .vise
+          persist-credentials: false
+      - name: Build Windows x64 plugin
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir dist
+          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /LD /I.vise\sdk\include vi-ammo-capacity.cpp /link /OUT:dist\vi-ammo-capacity.asi
+          if errorlevel 1 exit /b 1
+          copy vi-ammo-capacity.ini dist\
+          if errorlevel 1 exit /b 1
+          dumpbin /exports dist\vi-ammo-capacity.asi > exports.txt
+          findstr /C:"vise_plugin_init" exports.txt || exit /b 1
+          findstr /C:"vise_plugin_shutdown" exports.txt || exit /b 1
       - name: Package
         shell: pwsh
-        run: Compress-Archive -Path dist/vi-ammo-capacity.asi,dist/vi-ammo-capacity.ini -DestinationPath vi-ammo-capacity-windows-x64.zip
+        run: |
+          if ((Get-Item dist/vi-ammo-capacity.asi).Length -le 0) { throw 'Empty plugin' }
+          Compress-Archive -Path dist/vi-ammo-capacity.asi,dist/vi-ammo-capacity.ini -DestinationPath "vi-ammo-capacity-v${env:VERSION}-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: vi-ammo-capacity-windows-x64
-          path: vi-ammo-capacity-windows-x64.zip
+          name: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64
+          path: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64.zip
           if-no-files-found: error
   release:
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.release_version != '' && github.ref == 'refs/heads/main')
-    needs: build
+    if: needs.prepare.outputs.publish == 'true'
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: publish-v${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify release version
-        shell: bash
-        env:
-          REQUESTED_VERSION: ${{ inputs.release_version }}
-        run: |
-          version=$(sed -n 's/.*PluginVersion = "\([^"]*\)".*/\1/p' vi-ammo-capacity.cpp)
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            [[ "$REQUESTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            test "$REQUESTED_VERSION" = "$version"
-          else
-            test "$GITHUB_REF_NAME" = "v$version"
-          fi
-          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          name: vi-ammo-capacity-windows-x64
+          name: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64
       - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            gh release create "$RELEASE_TAG" vi-ammo-capacity-windows-x64.zip --target "$GITHUB_SHA" --generate-notes
+          tag="v$VERSION"
+          archive="vi-ammo-capacity-$tag-windows-x64.zip"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Bump PluginVersion before publishing again."
+            exit 1
+          fi
+          test -s "$archive"
+          unzip -tq "$archive"
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## Installation
+
+          Requires GTA VI Story Mode 1.0.2.1 and VISE (Windows x64). Built against VISE SDK 1.0.1.
+
+          1. Make sure VISE is installed, then close the game.
+          2. Download the versioned ZIP under **Assets** (not the source code archive).
+          3. Extract both `vi-ammo-capacity.asi` and `vi-ammo-capacity.ini` into your runner's `plugins/` directory.
+          4. Edit the INI file to set your preferred ammunition limits, then launch the game.
+
+          When updating, back up your customized INI before replacing the files.
+          Restart the game after changing the configuration. Avoid other ammunition capacity mods.
+          NOTES
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            gh release create "$tag" "$archive" --verify-tag --title "VI Ammo Capacity $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --generate-notes
           else
-            gh release create "$RELEASE_TAG" vi-ammo-capacity-windows-x64.zip --verify-tag --generate-notes
+            gh release create "$tag" "$archive" --target "$GITHUB_SHA" --title "VI Ammo Capacity $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --generate-notes
           fi

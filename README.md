@@ -8,7 +8,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 
 ![GTA VI](https://img.shields.io/badge/GTA_VI-Story_Mode-8B5CF6?style=flat-square)
 ![Game Version](https://img.shields.io/badge/Game_Version-1.0.2.1-blue?style=flat-square)
-![Plugin Version](https://img.shields.io/badge/Version-1.0.0-green?style=flat-square)
+[![Plugin Version](https://img.shields.io/github/v/release/Nereziel/vi-ammo-capacity?style=flat-square)](https://github.com/Nereziel/vi-ammo-capacity/releases/latest)
 ![VISE](https://img.shields.io/badge/Requires-VISE-orange?style=flat-square)
 
 ## Features
@@ -31,7 +31,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 
 ## Installation
 
-1. Download the latest release.
+1. Download the versioned Windows x64 ZIP from the [latest release](https://github.com/Nereziel/vi-ammo-capacity/releases/latest).
 2. Extract both files into your runner's `plugins/` directory:
    - `vi-ammo-capacity.asi`
    - `vi-ammo-capacity.ini`
@@ -80,6 +80,8 @@ Ammunition types without a configured override retain their original limits.
 Restart the game after editing `vi-ammo-capacity.ini`.
 
 ## Compatibility
+
+**Build SDK:** VISE 1.0.1 (runtime testing on VISE 1.x pending).
 
 **Tested with:** Vodka **0.9.2**, darner **v2026.12.25.01** and VISE **0.9.8**.
 
