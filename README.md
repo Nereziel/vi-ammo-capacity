@@ -76,6 +76,8 @@ Restart the game after editing `vi-ammo-capacity.ini`.
 
 ## Compatibility
 
+**Tested with:** Vodka **0.9.2** and VISE **0.9.8**.
+
 This plugin is intended for **Story Mode only**.
 
 Avoid using other plugins that modify ammunition carry limits simultaneously, as they may cause conflicts.
