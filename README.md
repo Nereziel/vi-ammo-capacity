@@ -32,11 +32,11 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ## Installation
 
 1. Download the versioned Windows x64 ZIP from the [latest release](https://github.com/Nereziel/vi-ammo-capacity/releases/latest).
-2. Extract both files into your runner's `plugins/` directory:
-   - `vi-ammo-capacity.asi`
-   - `vi-ammo-capacity.ini`
-3. Adjust the configuration to your preferences.
-4. Launch the game.
+2. Extract `vi-ammo-capacity.asi` into your runner's `plugins/` directory.
+3. Launch the game. If `vi-ammo-capacity.ini` is missing, the plugin creates it with the default settings automatically. A sample INI is also included in the ZIP.
+4. Adjust the configuration to your preferences and restart the game.
+
+When updating, replace only the ASI to keep your customized INI. The plugin never overwrites an existing configuration.
 
 ## Supported Ammunition
 

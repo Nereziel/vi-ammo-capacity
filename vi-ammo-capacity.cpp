@@ -6,10 +6,12 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -22,7 +24,7 @@
 
 namespace {
 
-constexpr std::string_view PluginVersion = "1.0.1";
+constexpr std::string_view PluginVersion = "1.0.2";
 // Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
 #define VI_AMMO_DIAG 0
 
@@ -129,6 +131,80 @@ void recordUnknown(uint32_t hash, int64_t base) {
 #endif
 
 // ---- String / INI helpers ----
+// Keep this in sync with the packaged INI (verified by CI).
+constexpr std::string_view DefaultConfig = R"INI(; vi-ammo-capacity configuration (GTA VI Story Mode 1.0.2.1)
+; Place this file next to vi-ammo-capacity.asi inside your runner's plugins\ folder.
+;
+; All caps are plain positive integers (fixed maxammo overrides).
+
+[general]
+enabled = true
+; Also raise the matching inventory container max count (recommended)
+patch_containers = true
+; Hard safety ceiling for any configured ammo limit (1..65535)
+max_cap = 9999
+
+[ammo]
+; Handguns
+pistol = 300
+revolver = 200
+; SMGs & Shotguns
+smg = 900
+shotgun = 200
+; Rifles & Machine Guns
+rifle = 600
+marksman_rifle = 180
+sniper_rifle = 100
+machine_gun = 800
+small_game_rifle = 200
+; Heavy
+grenade_launcher = 24
+rpg = 5
+; Throwables
+grenade = 10
+molotov = 10
+sticky_bomb = 10
+flashbang = 10
+; Special
+speargun = 10
+flare_gun = 6
+stun_gun = 12)INI";
+
+enum class ConfigCreation { Created, Exists, Failed };
+enum class ConfigLoad { Loaded, Created, Failed };
+
+ConfigCreation createDefaultConfig(const std::filesystem::path& path) {
+#ifdef _WIN32
+    // CREATE_NEW is atomic: even an unreadable or concurrently created file
+    // must not be truncated or replaced. Keep the handle exclusive until all
+    // bytes are written; on failure discard only the file this handle created.
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr,
+                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS || error == ERROR_SHARING_VIOLATION
+            ? ConfigCreation::Exists : ConfigCreation::Failed;
+    }
+    DWORD written = 0;
+    const DWORD size = static_cast<DWORD>(DefaultConfig.size());
+    const bool ok = WriteFile(file, DefaultConfig.data(), size, &written, nullptr)
+                    && written == size && FlushFileBuffers(file);
+    if (!ok) {
+        FILE_DISPOSITION_INFO discard{TRUE};
+        SetFileInformationByHandle(file, FileDispositionInfo, &discard, sizeof(discard));
+    }
+    CloseHandle(file);
+    return ok ? ConfigCreation::Created : ConfigCreation::Failed;
+#else
+    // The game plugin targets Windows; keep the config helper testable on POSIX.
+    std::FILE* file = std::fopen(path.c_str(), "wbx");
+    if (!file) return errno == EEXIST ? ConfigCreation::Exists : ConfigCreation::Failed;
+    const bool written = std::fwrite(DefaultConfig.data(), 1, DefaultConfig.size(), file)
+                         == DefaultConfig.size();
+    const bool closed = std::fclose(file) == 0;
+    return written && closed ? ConfigCreation::Created : ConfigCreation::Failed;
+#endif
+}
 std::string trim(std::string_view sv) {
     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
@@ -187,10 +263,13 @@ std::string defaultConfigPath() {
     return "plugins\\vi-ammo-capacity.ini";
 }
 
-bool loadConfig(const std::string& path) {
+bool loadConfig(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in.is_open()) return false;
 
+    cfgEnabled = true;
+    cfgPatchContainers = true;
+    cfgMaxCap = 9999;
     for (size_t i = 0; i < AmmoCount; ++i) {
         entries[i] = AmmoEntry{KnownAmmoTable[i].hash, KnownAmmoTable[i].name, 0, 0, 0, 0, false};
     }
@@ -227,10 +306,24 @@ bool loadConfig(const std::string& path) {
         }
     }
 
+    if (in.bad()) return false;
     for (auto& e : entries) {
         if (e.cap > cfgMaxCap) e.cap = cfgMaxCap;
     }
     return true;
+}
+
+ConfigLoad loadOrCreateConfig(const std::filesystem::path& path) {
+    if (loadConfig(path)) return ConfigLoad::Loaded;
+    switch (createDefaultConfig(path)) {
+    case ConfigCreation::Created:
+        return loadConfig(path) ? ConfigLoad::Created : ConfigLoad::Failed;
+    case ConfigCreation::Exists:
+        // Another process may have just created it. Never overwrite it.
+        return loadConfig(path) ? ConfigLoad::Loaded : ConfigLoad::Failed;
+    default:
+        return ConfigLoad::Failed;
+    }
 }
 
 // ---- Memory helpers (GTA VI 1.0.2.1) ----
@@ -446,9 +539,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (auto st = vise::fill_info(info, "vi-ammo-capacity", PluginVersion, "Nereziel"); st != VISE_OK) return st;
 
     const std::string cfgPath = defaultConfigPath();
-    if (!loadConfig(cfgPath)) {
-        host.log(VISE_LOG_INFO, ("vi-ammo-capacity: no config at " + cfgPath + ", nothing to override").c_str());
+    const auto config = loadOrCreateConfig(cfgPath);
+    if (config == ConfigLoad::Failed) {
+        host.log(VISE_LOG_INFO, ("vi-ammo-capacity: cannot read or create config at " + cfgPath + ", nothing to override").c_str());
         return VISE_OK;
+    }
+    if (config == ConfigLoad::Created) {
+        host.log(VISE_LOG_INFO, ("vi-ammo-capacity: created default config at " + cfgPath).c_str());
     }
     host.log(VISE_LOG_INFO, ("vi-ammo-capacity: loaded config from " + cfgPath).c_str());
 

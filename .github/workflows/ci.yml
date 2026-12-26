@@ -104,6 +104,8 @@ jobs:
           ceiling = c.getint('general', 'max_cap')
           assert 1 <= ceiling <= 65535
           source = pathlib.Path('vi-ammo-capacity.cpp').read_text(encoding='utf-8')
+          embedded = source.split('DefaultConfig = R"INI(', 1)[1].split(')INI"', 1)[0]
+          assert embedded == pathlib.Path('vi-ammo-capacity.ini').read_text(encoding='utf-8'), 'Embedded defaults differ from the packaged INI'
           table = source.split('KnownAmmoTable[] = {', 1)[1].split('};', 1)[0]
           keys = set(re.findall(r'0x[0-9A-Fa-f]+,\s*"([^"]+)"', table))
           assert keys and set(c['ammo']) == keys
@@ -137,6 +139,14 @@ jobs:
           dumpbin /exports dist\vi-ammo-capacity.asi > exports.txt
           findstr /C:"vise_plugin_init" exports.txt || exit /b 1
           findstr /C:"vise_plugin_shutdown" exports.txt || exit /b 1
+      - name: Test configuration creation and preservation
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++20 /EHsc /W4 /I.vise\sdk\include tests\config.cpp /Fe:config-test.exe
+          if errorlevel 1 exit /b 1
+          config-test.exe || exit /b 1
       - name: Package
         shell: pwsh
         run: |
@@ -182,10 +192,10 @@ jobs:
 
           1. Make sure VISE is installed, then close the game.
           2. Download the versioned ZIP under **Assets** (not the source code archive).
-          3. Extract both `vi-ammo-capacity.asi` and `vi-ammo-capacity.ini` into your runner's `plugins/` directory.
-          4. Edit the INI file to set your preferred ammunition limits, then launch the game.
+          3. Extract `vi-ammo-capacity.asi` into your runner's `plugins/` directory. The plugin creates the default `vi-ammo-capacity.ini` on its first launch if it is missing; the ZIP also includes a sample INI.
+          4. Edit the INI file to set your preferred ammunition limits, then restart the game.
 
-          When updating, back up your customized INI before replacing the files.
+          When updating, replace only the ASI to preserve your customized INI.
           Restart the game after changing the configuration. Avoid other ammunition capacity mods.
           NOTES
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
