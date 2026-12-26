@@ -76,7 +76,7 @@ Restart the game after editing `vi-ammo-capacity.ini`.
 
 ## Compatibility
 
-**Tested with:** Vodka **0.9.2** and VISE **0.9.8**.
+**Tested with:** Vodka **0.9.2**, darner **v2026.12.25.01** and VISE **0.9.8**.
 
 This plugin is intended for **Story Mode only**.
 
