@@ -1,2 +1,89 @@
-# vi-ammo-capacity
-Increases maximum ammunition capacity in GTA VI with configurable limits for individual ammo types.
+![VI Ammo Capacity](img/header.png)
+
+# VI Ammo Capacity
+
+**Your ammunition. Your limits.**
+
+A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you to customize maximum ammunition carry limits for individual ammo types.
+
+![GTA VI](https://img.shields.io/badge/GTA_VI-Story_Mode-8B5CF6?style=flat-square)
+![Game Version](https://img.shields.io/badge/Game_Version-1.0.2.1-blue?style=flat-square)
+![Plugin Version](https://img.shields.io/badge/Version-1.0.0-green?style=flat-square)
+![VISE](https://img.shields.io/badge/Requires-VISE-orange?style=flat-square)
+
+## Features
+
+- **Custom ammunition capacity** — increase or decrease individual ammunition carry limits.
+- **Inventory integration** — applies configured limits to matching inventory containers.
+- **Lightweight design** — no per-tick callback, no locks, single 104-byte lookup array.
+- **Automatic initialization** — applies inventory limits before save load, then stops the watcher thread.
+- **Version validation** — checks the game build and hook signature before initialization.
+
+## Showcase
+
+![Buy Ammo](img/buy_ammo.png)
+![Weapon Wheel](img/weapon_wheel.png)
+
+## Requirements
+
+- GTA VI Story Mode **1.0.2.1**
+- VISE
+
+## Installation
+
+1. Download the latest release.
+2. Extract both files into your runner's `plugins/` directory:
+   - `vi-ammo-capacity.asi`
+   - `vi-ammo-capacity.ini`
+3. Adjust the configuration to your preferences.
+4. Launch the game.
+
+## Supported Ammunition
+
+The following ammunition types are included in the default configuration:
+
+| Ammunition type | Default configured capacity |
+| --- | ---: |
+| Pistol | 300 |
+| Revolver | 200 |
+| SMG | 900 |
+| Shotgun | 200 |
+| Rifle | 600 |
+| Marksman Rifle | 180 |
+| Sniper Rifle | 100 |
+| Machine Gun | 800 |
+| Grenade Launcher | 24 |
+| Grenade | 10 |
+| Molotov | 10 |
+| Sticky Bomb | 10 |
+| Flashbang | 10 |
+
+All values can be individually customized in the `[ammo]` section of `vi-ammo-capacity.ini`.
+
+## Configuration
+
+The plugin is configured through `vi-ammo-capacity.ini`.
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Enables ammunition capacity overrides. |
+| `patch_containers` | `true` | Applies configured limits to inventory containers. |
+| `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
+
+Ammunition types without a configured override retain their original limits.
+
+Restart the game after editing `vi-ammo-capacity.ini`.
+
+## Compatibility
+
+This plugin is intended for **Story Mode only**.
+
+Avoid using other plugins that modify ammunition carry limits simultaneously, as they may cause conflicts.
+
+## Credits
+
+The ammunition carry limit hook RVA and byte signature were adapted from [Rushzel/rushzel-qol](https://github.com/Rushzel/rushzel-qol) (MIT licensed).
+
+---
+
+Developed by **Nereziel**.

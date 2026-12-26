@@ -1,0 +1,393 @@
+// vi-ammo-capacity: Standalone configurable per-ammo-type carry limit plugin for VISE.
+// Target: GTA VI Story Mode 1.0.2.1 (x64).
+// Limit hook RVA and byte signature adapted from Rushzel/rushzel-qol (MIT).
+// Zero per-tick overhead: applies once on startup, patches containers before save load, restores on shutdown.
+#include <vise.hpp>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <charconv>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace {
+
+constexpr std::string_view PluginVersion = "1.0.0";
+
+struct KnownAmmo {
+    uint32_t hash;
+    const char* name;
+};
+
+constexpr KnownAmmo KnownAmmoTable[] = {
+    {0x743D4F54, "pistol"},
+    {0x64356159, "revolver"},
+    {0x6C7D23B8, "smg"},
+    {0x90083D3B, "shotgun"},
+    {0x0D05319F, "rifle"},
+    {0x7BCB8955, "marksman"},
+    {0x4C98087B, "sniper_rifle"},
+    {0x6AA1343F, "machine_gun"},
+    {0x57BD498F, "grenade_launcher"},
+    {0x2144350E, "grenade"},
+    {0x5633F9D5, "molotov"},
+    {0xF84B15C2, "sticky_bomb"},
+    {0x9AAA64AC, "flashbang"},
+};
+
+constexpr size_t AmmoCount = std::size(KnownAmmoTable);
+
+struct AmmoEntry {
+    uint32_t hash = 0;
+    const char* name = nullptr;
+    uint32_t cap = 0; // 0 = not overridden
+    uintptr_t container = 0;
+    uint64_t stock = 0;
+    uint64_t applied = 0;
+    bool hasContainer = false;
+};
+
+struct Slot {
+    uint32_t hash = 0;
+    uint32_t target = 0;
+};
+
+vise::Host host(nullptr);
+vise_handle_t hook{};
+uintptr_t gameBase{};
+std::atomic<bool> active{false};
+std::atomic<bool> stopWatcher{false};
+std::thread earlyWatcher;
+
+bool cfgEnabled = true;
+bool cfgPatchContainers = true;
+uint32_t cfgMaxCap = 9999;
+
+std::array<AmmoEntry, AmmoCount> entries{};
+std::array<Slot, AmmoCount> hookSlots{};
+size_t hookCount = 0;
+
+// ---- String / INI helpers ----
+std::string trim(std::string_view sv) {
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+    return std::string(sv);
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool parseBool(std::string_view sv, bool& out) {
+    const std::string s = lower(trim(sv));
+    if (s == "true" || s == "1" || s == "yes" || s == "on") { out = true; return true; }
+    if (s == "false" || s == "0" || s == "no" || s == "off") { out = false; return true; }
+    return false;
+}
+
+bool parseUInt(std::string_view sv, uint32_t& out) {
+    std::string s = trim(sv);
+    if (s.empty()) return false;
+    uint32_t val = 0;
+    auto r = std::from_chars(s.c_str(), s.c_str() + s.size(), val, 10);
+    if (r.ec != std::errc{} || r.ptr != s.c_str() + s.size()) return false;
+    out = val;
+    return true;
+}
+
+size_t findAmmoIndex(std::string_view key) {
+    std::string norm = lower(trim(key));
+    for (char& c : norm) {
+        if (c == ' ' || c == '-') c = '_';
+    }
+    for (size_t i = 0; i < AmmoCount; ++i) {
+        if (norm == KnownAmmoTable[i].name) return i;
+    }
+    return AmmoCount;
+}
+
+std::string defaultConfigPath() {
+#ifdef _WIN32
+    HMODULE self = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&defaultConfigPath), &self) && self) {
+        char path[MAX_PATH]{};
+        DWORD len = GetModuleFileNameA(self, path, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+            std::string full(path, len);
+            auto slash = full.find_last_of("\\/");
+            if (slash != std::string::npos) {
+                return full.substr(0, slash + 1) + "vi-ammo-capacity.ini";
+            }
+        }
+    }
+#endif
+    return "plugins\\vi-ammo-capacity.ini";
+}
+
+bool loadConfig(const std::string& path) {
+    std::ifstream in(path);
+    if (!in.is_open()) return false;
+
+    for (size_t i = 0; i < AmmoCount; ++i) {
+        entries[i] = AmmoEntry{KnownAmmoTable[i].hash, KnownAmmoTable[i].name, 0, 0, 0, 0, false};
+    }
+
+    std::string section;
+    std::string line;
+    while (std::getline(in, line)) {
+        auto comment = line.find_first_of(";#");
+        if (comment != std::string::npos) line.resize(comment);
+        std::string t = trim(line);
+        if (t.empty()) continue;
+        if (t.front() == '[' && t.back() == ']') {
+            section = lower(trim(std::string_view(t).substr(1, t.size() - 2)));
+            continue;
+        }
+        auto eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = trim(std::string_view(t).substr(0, eq));
+        std::string val = trim(std::string_view(t).substr(eq + 1));
+        if (section == "general") {
+            const std::string lk = lower(key);
+            if (lk == "enabled") parseBool(val, cfgEnabled);
+            else if (lk == "patch_containers") parseBool(val, cfgPatchContainers);
+            else if (lk == "max_cap") {
+                uint32_t m = 0;
+                if (parseUInt(val, m) && m >= 1 && m <= 65535) cfgMaxCap = m;
+            }
+        } else if (section == "ammo") {
+            const size_t idx = findAmmoIndex(key);
+            uint32_t cap = 0;
+            if (idx < AmmoCount && parseUInt(val, cap) && cap >= 1) {
+                entries[idx].cap = cap;
+            }
+        }
+    }
+
+    for (auto& e : entries) {
+        if (e.cap > cfgMaxCap) e.cap = cfgMaxCap;
+    }
+    return true;
+}
+
+// ---- Memory helpers (GTA VI 1.0.2.1) ----
+#ifdef _WIN32
+template<class T>
+bool readField(uintptr_t address, T& value) {
+    if (address < 0x10000 || address > 0x00007FFFFFFEFFFFULL) return false;
+    __try {
+        std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+                EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+
+bool swapCount(uintptr_t at, uint64_t from, uint64_t to) {
+    if (at < 0x10000 || at > 0x00007FFFFFFEFFFFULL || at % 8) return false;
+    __try {
+        return InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(at),
+                                              LONG64(to), LONG64(from)) == LONG64(from);
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+                EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+
+struct Cell {
+    uintptr_t address = 0;
+    uint64_t value = 0;
+};
+
+Cell findContainer(uint32_t hash) {
+    uintptr_t manager{}, rows{};
+    uint16_t n{};
+    if (!hash || !readField(gameBase + 0xABB75A0, manager) || !manager ||
+        !readField(manager + 0x58, rows) || !rows || !readField(manager + 0x60, n)) return {};
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        uintptr_t row = rows + mid * 0x68;
+        uint32_t key{}, id{}, cls{};
+        if (!readField(row, key)) return {};
+        if (key < hash) { lo = mid + 1; continue; }
+        if (key > hash) { hi = mid; continue; }
+        uintptr_t rowEntries{};
+        uint16_t count{};
+        if (!readField(row + 0x10, id) || id != hash ||
+            !readField(row + 0x18, cls) || cls != 0x125B4637 ||
+            !readField(row + 0x48, rowEntries) || !rowEntries || rowEntries % 8 ||
+            !readField(row + 0x50, count) || !count || count > 128) return {};
+        Cell found;
+        for (size_t j = 0; j < count; ++j) {
+            uintptr_t at = rowEntries + j * 16;
+            uint32_t slot{};
+            if (!readField(at + 8, slot)) return {};
+            if (slot != 0xB0117842) continue;
+            if (found.address || !readField(at, found.value)) return {};
+            found.address = at;
+        }
+        return found;
+    }
+    return {};
+}
+
+bool patchEntryContainer(AmmoEntry& e) {
+    const Cell cell = findContainer(e.hash);
+    if (!cell.address || cell.value == 0) return false;
+
+    e.container = cell.address;
+    e.stock = cell.value;
+    e.applied = cell.value;
+    e.hasContainer = true;
+
+    if (cell.value <= cfgMaxCap && e.cap != cell.value) {
+        if (swapCount(e.container, e.applied, e.cap)) {
+            e.applied = e.cap;
+            char line[160];
+            std::snprintf(line, sizeof(line), "vi-ammo-capacity: 0x%08X (%s) %llu -> %u (container+hook)",
+                          e.hash, e.name, static_cast<unsigned long long>(e.stock), e.cap);
+            host.log(VISE_LOG_INFO, line);
+        }
+    }
+    return true;
+}
+
+bool patchPendingContainers(bool& anyPatched) {
+    bool stillPending = false;
+    anyPatched = false;
+    for (auto& e : entries) {
+        if (e.cap == 0 || e.hasContainer) continue;
+        if (patchEntryContainer(e)) {
+            anyPatched = true;
+        } else {
+            stillPending = true;
+        }
+    }
+    return stillPending;
+}
+
+bool applyStartup() {
+    hookCount = 0;
+    for (auto& e : entries) {
+        if (e.cap == 0) continue;
+        hookSlots[hookCount++] = Slot{e.hash, e.cap};
+    }
+    bool anyPatched = false;
+    const bool anyPending = cfgPatchContainers && patchPendingContainers(anyPatched);
+
+    char summary[160];
+    std::snprintf(summary, sizeof(summary),
+                  "vi-ammo-capacity: active on %zu/%zu ammo types (patch_containers=%s)",
+                  hookCount, AmmoCount, cfgPatchContainers ? "on" : "off");
+    host.log(VISE_LOG_INFO, summary);
+    return anyPending;
+}
+
+void restoreAll() {
+    for (auto& e : entries) {
+        if (!e.hasContainer || !e.container || e.applied == e.stock) continue;
+        if (swapCount(e.container, e.applied, e.stock)) {
+            e.applied = e.stock;
+        }
+    }
+}
+#endif
+
+// ---- Capacity hook ----
+using Limit = int64_t(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+Limit* original = nullptr;
+
+int64_t capacity(uintptr_t owner, uintptr_t item, uintptr_t c, uintptr_t d) {
+    const int64_t base = original(owner, item, c, d);
+    if (base <= 0 || !active.load(std::memory_order_acquire)) return base;
+    const uint32_t hash = static_cast<uint32_t>(item);
+    for (size_t i = 0; i < hookCount; ++i) {
+        if (hookSlots[i].hash == hash) return static_cast<int64_t>(hookSlots[i].target);
+    }
+    return base;
+}
+
+} // namespace
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
+    host = vise::Host(api);
+    if (auto st = host.check(); st != VISE_OK) return st;
+    if (!host.has_hooks()) return VISE_ERR_NOT_SUPPORTED;
+    vise_target_image_info_v1 image{};
+    if (host.target_image(&image) != VISE_OK || vise::view(image.build) != "1.0.2.1")
+        return VISE_ERR_NOT_SUPPORTED;
+    gameBase = image.base_address;
+    if (auto st = vise::fill_info(info, "vi-ammo-capacity", PluginVersion, "Nereziel"); st != VISE_OK) return st;
+
+    const std::string cfgPath = defaultConfigPath();
+    if (!loadConfig(cfgPath)) {
+        host.log(VISE_LOG_INFO, ("vi-ammo-capacity: no config at " + cfgPath + ", nothing to override").c_str());
+        return VISE_OK;
+    }
+    host.log(VISE_LOG_INFO, ("vi-ammo-capacity: loaded config from " + cfgPath).c_str());
+
+    size_t configuredCount = 0;
+    for (const auto& e : entries) {
+        if (e.cap > 0) ++configuredCount;
+    }
+    if (!cfgEnabled || configuredCount == 0) {
+        host.log(VISE_LOG_INFO, "vi-ammo-capacity: disabled or no overrides configured");
+        return VISE_OK;
+    }
+
+    constexpr uint8_t expected[] = {0x56, 0x57, 0x48, 0x81, 0xec, 0x98, 0, 0, 0};
+    if (auto st = host.register_hook(0x149E500, &capacity, &original, &hook, expected); st != VISE_OK)
+        return st;
+
+#ifdef _WIN32
+    const bool anyPending = applyStartup();
+    active.store(true, std::memory_order_release);
+
+    if (anyPending) {
+        stopWatcher.store(false, std::memory_order_release);
+        earlyWatcher = std::thread([]() {
+            while (!stopWatcher.load(std::memory_order_acquire)) {
+                Sleep(5);
+                if (stopWatcher.load(std::memory_order_acquire)) break;
+                bool anyPatched = false;
+                if (!patchPendingContainers(anyPatched)) {
+                    if (anyPatched) {
+                        host.log(VISE_LOG_INFO, "vi-ammo-capacity: all pending ammo containers patched");
+                    }
+                    break;
+                }
+            }
+        });
+    }
+#endif
+    return VISE_OK;
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*) {
+    active.store(false, std::memory_order_release);
+    stopWatcher.store(true, std::memory_order_release);
+    if (earlyWatcher.joinable()) {
+        earlyWatcher.join();
+    }
+    if (hook.id != 0) {
+        host.unregister_hook(hook);
+        hook = {};
+    }
+#ifdef _WIN32
+    restoreAll();
+#endif
+}

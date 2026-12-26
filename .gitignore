@@ -1,0 +1,10 @@
+# Build outputs
+dist/
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.asi
+*.dll
+build.cmd
