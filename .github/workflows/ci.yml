@@ -1,0 +1,85 @@
+name: Build, test and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      VISE_VERSION: '0.9.8'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned VISE SDK headers
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: v0.9.8
+          path: .vise
+          persist-credentials: false
+      - name: Build Windows x64 plugin
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir dist
+          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /LD /I.vise\sdk\include vi-ammo-capacity.cpp /link /OUT:dist\vi-ammo-capacity.asi
+          if errorlevel 1 exit /b 1
+          copy vi-ammo-capacity.ini dist\
+          dumpbin /exports dist\vi-ammo-capacity.asi > exports.txt
+          findstr /C:"vise_plugin_init" exports.txt || exit /b 1
+          findstr /C:"vise_plugin_shutdown" exports.txt || exit /b 1
+      - name: Validate default configuration
+        shell: pwsh
+        run: |
+          @'
+          import configparser
+          import pathlib
+          import re
+          c = configparser.ConfigParser(inline_comment_prefixes=(';', '#'))
+          assert c.read('vi-ammo-capacity.ini')
+          assert c.getboolean('general', 'enabled')
+          c.getboolean('general', 'patch_containers')
+          ceiling = c.getint('general', 'max_cap')
+          assert 1 <= ceiling <= 65535
+          source = pathlib.Path('vi-ammo-capacity.cpp').read_text(encoding='utf-8')
+          table = source.split('KnownAmmoTable[] = {', 1)[1].split('};', 1)[0]
+          keys = set(re.findall(r'0x[0-9A-Fa-f]+,\s*"([^"]+)"', table))
+          assert keys and set(c['ammo']) == keys
+          assert all(1 <= int(v) <= ceiling for v in c['ammo'].values())
+          assert pathlib.Path('dist/vi-ammo-capacity.asi').stat().st_size > 0
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path dist/vi-ammo-capacity.asi,dist/vi-ammo-capacity.ini -DestinationPath vi-ammo-capacity-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vi-ammo-capacity-windows-x64
+          path: vi-ammo-capacity-windows-x64.zip
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches plugin version
+        shell: bash
+        run: |
+          version=$(sed -n 's/.*PluginVersion = "\([^"]*\)".*/\1/p' vi-ammo-capacity.cpp)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - uses: actions/download-artifact@v4
+        with:
+          name: vi-ammo-capacity-windows-x64
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" vi-ammo-capacity-windows-x64.zip --verify-tag --generate-notes
