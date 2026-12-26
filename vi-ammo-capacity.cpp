@@ -23,6 +23,8 @@
 namespace {
 
 constexpr std::string_view PluginVersion = "1.0.0";
+// Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
+#define VI_AMMO_DIAG 0
 
 struct KnownAmmo {
     uint32_t hash;
@@ -30,19 +32,30 @@ struct KnownAmmo {
 };
 
 constexpr KnownAmmo KnownAmmoTable[] = {
+    // Handguns
     {0x743D4F54, "pistol"},
     {0x64356159, "revolver"},
+    // SMGs & Shotguns
     {0x6C7D23B8, "smg"},
     {0x90083D3B, "shotgun"},
+    // Rifles & Machine Guns
     {0x0D05319F, "rifle"},
-    {0x7BCB8955, "marksman"},
+    {0x7BCB8955, "marksman_rifle"},
     {0x4C98087B, "sniper_rifle"},
     {0x6AA1343F, "machine_gun"},
+    {0x0FBFDA6F, "small_game_rifle"},
+    // Heavy
     {0x57BD498F, "grenade_launcher"},
+    {0x96A68870, "rpg"},
+    // Throwables
     {0x2144350E, "grenade"},
     {0x5633F9D5, "molotov"},
     {0xF84B15C2, "sticky_bomb"},
     {0x9AAA64AC, "flashbang"},
+    // Special
+    {0x785B097B, "speargun"},
+    {0x171F0CF9, "flare_gun"},
+    {0x7EE6CAA1, "stun_gun"},
 };
 
 constexpr size_t AmmoCount = std::size(KnownAmmoTable);
@@ -76,6 +89,44 @@ uint32_t cfgMaxCap = 9999;
 std::array<AmmoEntry, AmmoCount> entries{};
 std::array<Slot, AmmoCount> hookSlots{};
 size_t hookCount = 0;
+
+#if VI_AMMO_DIAG
+constexpr size_t DiagSize = 64; // power of two
+struct DiagSlot {
+    std::atomic<uint32_t> hash{0};
+    std::atomic<int64_t> base{0};
+    std::atomic<uint8_t> logged{1};
+};
+std::array<DiagSlot, DiagSize> diagSeen{};
+vise_handle_t diagTick{};
+bool diagDumpedPool = false;
+
+bool isKnownAmmo(uint32_t hash) {
+    for (const auto& k : KnownAmmoTable) {
+        if (k.hash == hash) return true;
+    }
+    return false;
+}
+
+void recordUnknown(uint32_t hash, int64_t base) {
+    if (!hash || isKnownAmmo(hash)) return;
+    const size_t start = (hash * 2654435761u) >> 26;
+    for (size_t step = 0; step < DiagSize; ++step) {
+        const size_t idx = (start + step) & (DiagSize - 1);
+        uint32_t cur = diagSeen[idx].hash.load(std::memory_order_relaxed);
+        if (cur == hash) return;
+        if (cur == 0) {
+            uint32_t expected = 0;
+            if (diagSeen[idx].hash.compare_exchange_strong(expected, hash, std::memory_order_acq_rel)) {
+                diagSeen[idx].base.store(base, std::memory_order_relaxed);
+                diagSeen[idx].logged.store(0, std::memory_order_release);
+                return;
+            }
+            if (expected == hash) return;
+        }
+    }
+}
+#endif
 
 // ---- String / INI helpers ----
 std::string trim(std::string_view sv) {
@@ -305,6 +356,64 @@ void restoreAll() {
         }
     }
 }
+
+#if VI_AMMO_DIAG
+void dumpWeaponAmmoPool() {
+    uintptr_t manager{}, heap{}, tablePtr{};
+    uint32_t n{};
+    if (!readField(gameBase + 0xA922FC0, manager) || !manager ||
+        !readField(gameBase + 0xAB83EC0, heap) || !heap ||
+        !readField(manager + 0x14, n) || !n || n > 20000 ||
+        !readField(manager + 0x18, tablePtr) || !tablePtr) {
+        return;
+    }
+    diagDumpedPool = true;
+
+    std::array<uint32_t, DiagSize> seenHashes{};
+    size_t seenCount = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t offset{}, group{}, kind{};
+        uintptr_t info{}, spec{}, ammo{};
+        if (!readField(tablePtr + 4 * i, offset) || !offset ||
+            !readField(heap + offset + 0x28, info) || !info ||
+            !readField(info + 0x10, spec) || !spec ||
+            !readField(spec + 0x2C, group) ||
+            !readField(info + 0xF0, ammo) || !ammo ||
+            !readField(ammo + 0x18, kind) || !kind) continue;
+        if (isKnownAmmo(kind)) continue;
+        bool dup = false;
+        for (size_t j = 0; j < seenCount; ++j) {
+            if (seenHashes[j] == kind) { dup = true; break; }
+        }
+        if (dup) continue;
+        if (seenCount < DiagSize) seenHashes[seenCount++] = kind;
+
+        const Cell cell = findContainer(kind);
+        char line[128];
+        std::snprintf(line, sizeof(line),
+                      "vi-ammo-capacity [diag] pool: 0x%08X  group=0x%08X  stock=%llu",
+                      kind, group, static_cast<unsigned long long>(cell.value));
+        host.log(VISE_LOG_INFO, line);
+    }
+}
+
+void VISE_CALL onDiagTick(void*, double) {
+    if (!diagDumpedPool) {
+        dumpWeaponAmmoPool();
+    }
+    for (auto& s : diagSeen) {
+        uint8_t expected = 0;
+        if (!s.logged.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) continue;
+        const uint32_t hash = s.hash.load(std::memory_order_relaxed);
+        const int64_t base = s.base.load(std::memory_order_relaxed);
+        if (!hash) continue;
+        char line[96];
+        std::snprintf(line, sizeof(line), "vi-ammo-capacity [diag]: 0x%08X  stock=%lld",
+                      hash, static_cast<long long>(base));
+        host.log(VISE_LOG_INFO, line);
+    }
+}
+#endif
 #endif
 
 // ---- Capacity hook ----
@@ -315,6 +424,9 @@ int64_t capacity(uintptr_t owner, uintptr_t item, uintptr_t c, uintptr_t d) {
     const int64_t base = original(owner, item, c, d);
     if (base <= 0 || !active.load(std::memory_order_acquire)) return base;
     const uint32_t hash = static_cast<uint32_t>(item);
+#if VI_AMMO_DIAG
+    recordUnknown(hash, base);
+#endif
     for (size_t i = 0; i < hookCount; ++i) {
         if (hookSlots[i].hash == hash) return static_cast<int64_t>(hookSlots[i].target);
     }
@@ -373,6 +485,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
             }
         });
     }
+#if VI_AMMO_DIAG
+    host.register_tick(&onDiagTick, nullptr, &diagTick);
+    host.log(VISE_LOG_INFO, "vi-ammo-capacity [diag]: unknown ammo hash logging enabled");
+#endif
 #endif
     return VISE_OK;
 }
@@ -383,6 +499,12 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*) {
     if (earlyWatcher.joinable()) {
         earlyWatcher.join();
     }
+#if VI_AMMO_DIAG
+    if (diagTick.id != 0) {
+        host.unregister_tick(diagTick);
+        diagTick = {};
+    }
+#endif
     if (hook.id != 0) {
         host.unregister_hook(hook);
         hook = {};

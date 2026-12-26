@@ -42,21 +42,26 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 
 The following ammunition types are included in the default configuration:
 
-| Ammunition type | Default configured capacity |
-| --- | ---: |
-| Pistol | 300 |
-| Revolver | 200 |
-| SMG | 900 |
-| Shotgun | 200 |
-| Rifle | 600 |
-| Marksman Rifle | 180 |
-| Sniper Rifle | 100 |
-| Machine Gun | 800 |
-| Grenade Launcher | 24 |
-| Grenade | 10 |
-| Molotov | 10 |
-| Sticky Bomb | 10 |
-| Flashbang | 10 |
+| Ammunition type | INI key | Default configured capacity |
+| --- | --- | ---: |
+| Pistol | `pistol` | 300 |
+| Revolver | `revolver` | 200 |
+| SMG | `smg` | 900 |
+| Shotgun | `shotgun` | 200 |
+| Rifle | `rifle` | 600 |
+| Marksman Rifle | `marksman_rifle` | 180 |
+| Sniper Rifle | `sniper_rifle` | 100 |
+| Machine Gun | `machine_gun` | 800 |
+| Small Game Rifle | `small_game_rifle` | 200 |
+| Grenade Launcher | `grenade_launcher` | 24 |
+| RPG | `rpg` | 5 |
+| Grenade | `grenade` | 10 |
+| Molotov | `molotov` | 10 |
+| Sticky Bomb | `sticky_bomb` | 10 |
+| Flashbang | `flashbang` | 10 |
+| Speargun | `speargun` | 10 |
+| Flare Gun | `flare_gun` | 6 |
+| Stun Gun | `stun_gun` | 12 |
 
 All values can be individually customized in the `[ammo]` section of `vi-ammo-capacity.ini`.
 
