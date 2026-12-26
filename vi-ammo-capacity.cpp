@@ -22,7 +22,7 @@
 
 namespace {
 
-constexpr std::string_view PluginVersion = "1.0.0";
+constexpr std::string_view PluginVersion = "1.0.1";
 // Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
 #define VI_AMMO_DIAG 0
 
