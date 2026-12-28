@@ -54,7 +54,7 @@ The following ammunition types are included in the default configuration:
 | Machine Gun | `machine_gun` | 800 |
 | Small Game Rifle | `small_game_rifle` | 200 |
 | Grenade Launcher | `grenade_launcher` | 24 |
-| RPG | `rpg` | 5 |
+| RPG | `rpg` | 10 |
 | Grenade | `grenade` | 10 |
 | Molotov | `molotov` | 10 |
 | Sticky Bomb | `sticky_bomb` | 10 |
