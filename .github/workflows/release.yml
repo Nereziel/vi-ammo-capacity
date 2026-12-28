@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: PluginVersion in vi-ammo-capacity.cpp (e.g. 1.0.2)
+        description: PluginVersion in vi-ammo-capacity.cpp (must match the source version)
         required: true
         type: string
 permissions:
