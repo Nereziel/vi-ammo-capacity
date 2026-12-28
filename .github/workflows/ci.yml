@@ -35,7 +35,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - name: Determine version and required jobs
@@ -101,6 +101,7 @@ jobs:
           assert c.read('vi-ammo-capacity.ini')
           assert c.getboolean('general', 'enabled')
           c.getboolean('general', 'patch_containers')
+          assert not c.getboolean('general', 'auto_reapply')
           ceiling = c.getint('general', 'max_cap')
           assert 1 <= ceiling <= 65535
           source = pathlib.Path('vi-ammo-capacity.cpp').read_text(encoding='utf-8')
@@ -118,12 +119,12 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Fetch pinned VISE SDK headers
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: letilav0/VISE
-          ref: v1.0.1
+          ref: v1.2.0
           path: .vise
           persist-credentials: false
       - name: Build Windows x64 plugin
@@ -152,7 +153,7 @@ jobs:
         run: |
           if ((Get-Item dist/vi-ammo-capacity.asi).Length -le 0) { throw 'Empty plugin' }
           Compress-Archive -Path dist/vi-ammo-capacity.asi,dist/vi-ammo-capacity.ini -DestinationPath "vi-ammo-capacity-v${env:VERSION}-windows-x64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64
           path: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64.zip
@@ -170,8 +171,8 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64
       - name: Publish release
@@ -188,15 +189,21 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
           ## Installation
 
-          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.0.1.
+          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.2.0.
 
           1. Make sure VISE is installed, then close the game.
           2. Download the versioned ZIP under **Assets** (not the source code archive).
-          3. Extract `vi-ammo-capacity.asi` into your runner's `plugins/` directory. The plugin creates the default `vi-ammo-capacity.ini` on its first launch if it is missing; the ZIP also includes a sample INI.
+          3. Extract `vi-ammo-capacity.asi` and `vi-ammo-capacity.ini` into your runner's `plugins/` directory. The INI is optional and is generated automatically if missing.
           4. Edit the INI file to set your preferred ammunition limits, then restart the game.
 
           When updating, replace only the ASI to preserve your customized INI.
-          Restart the game after changing the configuration. Avoid other ammunition capacity mods.
+          Restart the game after changing the configuration.
+
+          ## Troubleshooting
+
+          If ammunition limits reset or do not work as expected, another mod may be causing a conflict. Set `auto_reapply = true` under `[general]` in the INI and restart the game. This option is disabled by default.
+
+          Avoid using multiple ammunition capacity mods simultaneously.
           NOTES
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             gh release create "$tag" "$archive" --verify-tag --title "VI Ammo Capacity $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --generate-notes
