@@ -142,6 +142,8 @@ constexpr std::string_view DefaultConfig = R"INI(; vi-ammo-capacity configuratio
 enabled = true
 ; Also raise the matching inventory container max count (recommended)
 patch_containers = true
+; Re-check once per second and re-apply limits if another mod resets/rebuilds the container table (e.g. Leonida Outfitters)
+auto_reapply = false
 ; Hard safety ceiling for any configured ammo limit (1..65535)
 max_cap = 9999
 
