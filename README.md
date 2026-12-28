@@ -16,7 +16,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 - **Custom ammunition capacity** — increase or decrease individual ammunition carry limits.
 - **Inventory integration** — applies configured limits to matching inventory containers.
 - **Lightweight design** — no per-tick callback, no locks, single 104-byte lookup array.
-- **Automatic initialization** — applies inventory limits before save load, then stops the watcher thread.
+- **Automatic initialization** — applies inventory limits before save load, then stops the watcher thread (optional `auto_reapply` keeps watching for mod conflicts).
 - **Version validation** — checks the game build and hook signature before initialization.
 
 ## Showcase
@@ -73,11 +73,15 @@ The plugin is configured through `vi-ammo-capacity.ini`.
 | --- | --- | --- |
 | `enabled` | `true` | Enables ammunition capacity overrides. |
 | `patch_containers` | `true` | Applies configured limits to inventory containers. |
+| `auto_reapply` | `false` | Checks once per second and re-applies limits if another mod resets or rebuilds the container table. |
 | `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
 
 Ammunition types without a configured override retain their original limits.
 
-Restart the game after editing `vi-ammo-capacity.ini`.
+**Restart the game after editing `vi-ammo-capacity.ini`** — changes are only loaded at startup.
+
+> [!TIP]
+> **Limits resetting or not working?** Set `auto_reapply = true` in `vi-ammo-capacity.ini` and restart the game. 
 
 ## Compatibility
 
@@ -88,6 +92,8 @@ Restart the game after editing `vi-ammo-capacity.ini`.
 This plugin is intended for **Story Mode only**.
 
 Avoid using other plugins that modify ammunition carry limits simultaneously, as they may cause conflicts.
+
+If you use wardrobe or catalog mods that add items to shops and reset ammo limits (for example **Leonida Outfitters** / `WardrobeStudioArchives.dll`), set `auto_reapply = true` in `vi-ammo-capacity.ini`.
 
 ## Credits
 

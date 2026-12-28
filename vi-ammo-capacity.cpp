@@ -24,7 +24,7 @@
 
 namespace {
 
-constexpr std::string_view PluginVersion = "1.0.2";
+constexpr std::string_view PluginVersion = "1.0.3";
 // Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
 #define VI_AMMO_DIAG 0
 
@@ -86,6 +86,7 @@ std::thread earlyWatcher;
 
 bool cfgEnabled = true;
 bool cfgPatchContainers = true;
+bool cfgAutoReapply = false;
 uint32_t cfgMaxCap = 9999;
 
 std::array<AmmoEntry, AmmoCount> entries{};
@@ -293,6 +294,7 @@ bool loadConfig(const std::filesystem::path& path) {
             const std::string lk = lower(key);
             if (lk == "enabled") parseBool(val, cfgEnabled);
             else if (lk == "patch_containers") parseBool(val, cfgPatchContainers);
+            else if (lk == "auto_reapply") parseBool(val, cfgAutoReapply);
             else if (lk == "max_cap") {
                 uint32_t m = 0;
                 if (parseUInt(val, m) && m >= 1 && m <= 65535) cfgMaxCap = m;
@@ -356,15 +358,31 @@ struct Cell {
     uint64_t value = 0;
 };
 
-Cell findContainer(uint32_t hash) {
-    uintptr_t manager{}, rows{};
-    uint16_t n{};
-    if (!hash || !readField(gameBase + 0xABB75A0, manager) || !manager ||
-        !readField(manager + 0x58, rows) || !rows || !readField(manager + 0x60, n)) return {};
-    size_t lo = 0, hi = n;
+struct ContainerTable {
+    uintptr_t manager = 0;
+    uintptr_t rows = 0;
+    uint16_t count = 0;
+
+    bool valid() const { return manager && rows && count; }
+    bool operator==(const ContainerTable& o) const {
+        return manager == o.manager && rows == o.rows && count == o.count;
+    }
+};
+
+ContainerTable readContainerTable() {
+    ContainerTable t{};
+    if (!readField(gameBase + 0xABB75A0, t.manager) || !t.manager ||
+        !readField(t.manager + 0x58, t.rows) || !t.rows ||
+        !readField(t.manager + 0x60, t.count) || !t.count) return {};
+    return t;
+}
+
+Cell findContainer(const ContainerTable& tbl, uint32_t hash) {
+    if (!hash || !tbl.valid()) return {};
+    size_t lo = 0, hi = tbl.count;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        uintptr_t row = rows + mid * 0x68;
+        uintptr_t row = tbl.rows + mid * 0x68;
         uint32_t key{}, id{}, cls{};
         if (!readField(row, key)) return {};
         if (key < hash) { lo = mid + 1; continue; }
@@ -389,35 +407,50 @@ Cell findContainer(uint32_t hash) {
     return {};
 }
 
-bool patchEntryContainer(AmmoEntry& e) {
-    const Cell cell = findContainer(e.hash);
+Cell findContainer(uint32_t hash) {
+    return findContainer(readContainerTable(), hash);
+}
+
+bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply) {
+    const Cell cell = findContainer(tbl, e.hash);
     if (!cell.address || cell.value == 0) return false;
 
+    const bool wasNew = !e.hasContainer;
+    if (wasNew) {
+        e.stock = cell.value;
+    }
     e.container = cell.address;
-    e.stock = cell.value;
     e.applied = cell.value;
     e.hasContainer = true;
 
     if (cell.value <= cfgMaxCap && e.cap != cell.value) {
-        if (swapCount(e.container, e.applied, e.cap)) {
+        if (swapCount(e.container, cell.value, e.cap)) {
             e.applied = e.cap;
-            char line[160];
-            std::snprintf(line, sizeof(line), "vi-ammo-capacity: 0x%08X (%s) %llu -> %u (container+hook)",
-                          e.hash, e.name, static_cast<unsigned long long>(e.stock), e.cap);
+            char line[192];
+            std::snprintf(line, sizeof(line),
+                          "vi-ammo-capacity: %s0x%08X (%s) %llu -> %u (container+hook)",
+                          isReapply ? "re-applied " : "",
+                          e.hash, e.name,
+                          static_cast<unsigned long long>(cell.value), e.cap);
             host.log(VISE_LOG_INFO, line);
         }
     }
     return true;
 }
 
-bool patchPendingContainers(bool& anyPatched) {
+bool ensureContainers(const ContainerTable& tbl, bool isReapply, bool tableChanged, bool& anyPatched) {
     bool stillPending = false;
     anyPatched = false;
     for (auto& e : entries) {
-        if (e.cap == 0 || e.hasContainer) continue;
-        if (patchEntryContainer(e)) {
+        if (e.cap == 0) continue;
+        if (!isReapply && e.hasContainer) continue;
+        if (e.hasContainer && isReapply && !tableChanged) {
+            uint64_t cur = 0;
+            if (readField(e.container, cur) && cur == e.applied) continue;
+        }
+        if (patchEntryContainer(tbl, e, isReapply && e.hasContainer)) {
             anyPatched = true;
-        } else {
+        } else if (!e.hasContainer) {
             stillPending = true;
         }
     }
@@ -431,7 +464,7 @@ bool applyStartup() {
         hookSlots[hookCount++] = Slot{e.hash, e.cap};
     }
     bool anyPatched = false;
-    const bool anyPending = cfgPatchContainers && patchPendingContainers(anyPatched);
+    const bool anyPending = cfgPatchContainers && ensureContainers(readContainerTable(), false, true, anyPatched);
 
     char summary[160];
     std::snprintf(summary, sizeof(summary),
@@ -442,8 +475,12 @@ bool applyStartup() {
 }
 
 void restoreAll() {
+    const ContainerTable tbl = readContainerTable();
     for (auto& e : entries) {
         if (!e.hasContainer || !e.container || e.applied == e.stock) continue;
+        // Re-verify the container pointer is still live before restoring (guards against table rebuilds).
+        const Cell cur = findContainer(tbl, e.hash);
+        if (cur.address != e.container) continue;
         if (swapCount(e.container, e.applied, e.stock)) {
             e.applied = e.stock;
         }
@@ -563,22 +600,43 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
         return st;
 
 #ifdef _WIN32
-    const bool anyPending = applyStartup();
+    bool initialPending = applyStartup();
     active.store(true, std::memory_order_release);
 
-    if (anyPending) {
+    if (cfgPatchContainers && (initialPending || cfgAutoReapply)) {
         stopWatcher.store(false, std::memory_order_release);
-        earlyWatcher = std::thread([]() {
+        earlyWatcher = std::thread([initialPending]() {
+            bool pending = initialPending;
+            ContainerTable lastTbl = readContainerTable();
+            bool loggedInitialDone = !initialPending;
             while (!stopWatcher.load(std::memory_order_acquire)) {
-                Sleep(5);
-                if (stopWatcher.load(std::memory_order_acquire)) break;
-                bool anyPatched = false;
-                if (!patchPendingContainers(anyPatched)) {
-                    if (anyPatched) {
-                        host.log(VISE_LOG_INFO, "vi-ammo-capacity: all pending ammo containers patched");
-                    }
+                if (pending) {
+                    Sleep(5);
+                } else if (!cfgAutoReapply) {
                     break;
+                } else {
+                    for (int i = 0; i < 10 && !stopWatcher.load(std::memory_order_acquire); ++i) {
+                        Sleep(100);
+                    }
                 }
+                if (stopWatcher.load(std::memory_order_acquire)) break;
+
+                const ContainerTable tbl = readContainerTable();
+                if (!tbl.valid()) continue;
+
+                const bool tableChanged = !(tbl == lastTbl);
+                bool anyPatched = false;
+                if (pending) {
+                    pending = ensureContainers(tbl, false, tableChanged, anyPatched);
+                    if (!pending && !loggedInitialDone) {
+                        loggedInitialDone = true;
+                        host.log(VISE_LOG_INFO, "vi-ammo-capacity: all pending ammo containers patched");
+                        if (!cfgAutoReapply) break;
+                    }
+                } else {
+                    ensureContainers(tbl, true, tableChanged, anyPatched);
+                }
+                if (tableChanged) lastTbl = tbl;
             }
         });
     }
