@@ -85,7 +85,7 @@ Ammunition types without a configured override retain their original limits.
 
 ## Compatibility
 
-**Build SDK:** VISE 1.0.1 (runtime testing on VISE 1.x pending).
+**Build SDK:** VISE 1.2.0 (runtime testing on VISE 1.x pending).
 
 **Tested with:** Vodka **0.9.2**, darner **v2026.12.25.01** and VISE **0.9.8**.
 
