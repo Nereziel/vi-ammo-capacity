@@ -608,6 +608,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (cfgPatchContainers && (initialPending || cfgAutoReapply)) {
         stopWatcher.store(false, std::memory_order_release);
         earlyWatcher = std::thread([initialPending]() {
+            constexpr uint64_t FastGuardDurationMs = 60000;
+            const uint64_t startMs = GetTickCount64();
             bool pending = initialPending;
             ContainerTable lastTbl = readContainerTable();
             bool loggedInitialDone = !initialPending;
@@ -616,6 +618,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
                     Sleep(5);
                 } else if (!cfgAutoReapply) {
                     break;
+                } else if (GetTickCount64() - startMs < FastGuardDurationMs) {
+                    Sleep(10);
                 } else {
                     for (int i = 0; i < 10 && !stopWatcher.load(std::memory_order_acquire); ++i) {
                         Sleep(100);
