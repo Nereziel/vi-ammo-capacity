@@ -101,7 +101,6 @@ jobs:
           assert c.read('vi-ammo-capacity.ini')
           assert c.getboolean('general', 'enabled')
           c.getboolean('general', 'patch_containers')
-          assert not c.getboolean('general', 'auto_reapply')
           ceiling = c.getint('general', 'max_cap')
           assert 1 <= ceiling <= 65535
           source = pathlib.Path('vi-ammo-capacity.cpp').read_text(encoding='utf-8')
@@ -199,9 +198,9 @@ jobs:
           When updating, replace only the ASI to preserve your customized INI.
           Restart the game after changing the configuration.
 
-          ## Troubleshooting
+          ## Compatibility
 
-          If ammunition limits reset or do not work as expected, another mod may be causing a conflict. Set `auto_reapply = true` under `[general]` in the INI and restart the game. This option is disabled by default.
+          Configured limits are automatically re-applied if another mod resets or rebuilds the item container table (such as Leonida Outfitters).
 
           Avoid using multiple ammunition capacity mods simultaneously.
           NOTES
