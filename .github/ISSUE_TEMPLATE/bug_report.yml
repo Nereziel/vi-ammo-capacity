@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a bug in VI Ammo Capacity.
+body:
+  - type: textarea
+    id: actual
+    attributes:
+      label: "What happened?"
+      description: "Describe what you saw in-game."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "What did you expect to happen?"
+      description: "Describe what you expected to see instead."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to reproduce"
+      description: "List the steps that trigger the issue. If this is a capacity issue, include the ammo type, the limit set in your INI, and the limit you see in-game."
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: "VI Ammo Capacity version"
+      description: "Enter the plugin version from the release you installed."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Configuration, other mods, and logs"
+      description: "Paste the relevant lines from `vi-ammo-capacity.ini`, list any other active mods, and attach a log if available."
+    validations:
+      required: false
