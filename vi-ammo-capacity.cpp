@@ -24,7 +24,7 @@
 
 namespace {
 
-constexpr std::string_view PluginVersion = "1.0.3";
+constexpr std::string_view PluginVersion = "1.0.4";
 // Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
 #define VI_AMMO_DIAG 0
 
@@ -86,7 +86,6 @@ std::thread earlyWatcher;
 
 bool cfgEnabled = true;
 bool cfgPatchContainers = true;
-bool cfgAutoReapply = false;
 uint32_t cfgMaxCap = 9999;
 
 std::array<AmmoEntry, AmmoCount> entries{};
@@ -142,8 +141,6 @@ constexpr std::string_view DefaultConfig = R"INI(; vi-ammo-capacity configuratio
 enabled = true
 ; Also raise the matching inventory container max count (recommended)
 patch_containers = true
-; Re-check once per second and re-apply limits if another mod resets/rebuilds the container table (e.g. Leonida Outfitters)
-auto_reapply = false
 ; Hard safety ceiling for any configured ammo limit (1..65535)
 max_cap = 9999
 
@@ -169,9 +166,9 @@ molotov = 10
 sticky_bomb = 10
 flashbang = 10
 ; Special
-speargun = 10
-flare_gun = 6
-stun_gun = 12)INI";
+speargun = 20
+flare_gun = 12
+stun_gun = 24)INI";
 
 enum class ConfigCreation { Created, Exists, Failed };
 enum class ConfigLoad { Loaded, Created, Failed };
@@ -296,7 +293,6 @@ bool loadConfig(const std::filesystem::path& path) {
             const std::string lk = lower(key);
             if (lk == "enabled") parseBool(val, cfgEnabled);
             else if (lk == "patch_containers") parseBool(val, cfgPatchContainers);
-            else if (lk == "auto_reapply") parseBool(val, cfgAutoReapply);
             else if (lk == "max_cap") {
                 uint32_t m = 0;
                 if (parseUInt(val, m) && m >= 1 && m <= 65535) cfgMaxCap = m;
@@ -605,7 +601,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     bool initialPending = applyStartup();
     active.store(true, std::memory_order_release);
 
-    if (cfgPatchContainers && (initialPending || cfgAutoReapply)) {
+    if (cfgPatchContainers) {
         stopWatcher.store(false, std::memory_order_release);
         earlyWatcher = std::thread([initialPending]() {
             constexpr uint64_t FastGuardDurationMs = 60000;
@@ -616,10 +612,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
             while (!stopWatcher.load(std::memory_order_acquire)) {
                 if (pending) {
                     Sleep(5);
-                } else if (!cfgAutoReapply) {
-                    break;
                 } else if (GetTickCount64() - startMs < FastGuardDurationMs) {
-                    Sleep(10);
+                    Sleep(1);
                 } else {
                     for (int i = 0; i < 10 && !stopWatcher.load(std::memory_order_acquire); ++i) {
                         Sleep(100);
@@ -637,7 +631,6 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
                     if (!pending && !loggedInitialDone) {
                         loggedInitialDone = true;
                         host.log(VISE_LOG_INFO, "vi-ammo-capacity: all pending ammo containers patched");
-                        if (!cfgAutoReapply) break;
                     }
                 } else {
                     ensureContainers(tbl, true, tableChanged, anyPatched);

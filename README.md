@@ -16,7 +16,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 - **Custom ammunition capacity** — increase or decrease individual ammunition carry limits.
 - **Inventory integration** — applies configured limits to matching inventory containers.
 - **Lightweight design** — no per-tick callback, no locks, single 104-byte lookup array.
-- **Automatic initialization** — applies inventory limits before save load, then stops the watcher thread (optional `auto_reapply` keeps watching for mod conflicts).
+- **Automatic initialization & persistence** — applies inventory limits before save load and automatically re-applies them if another mod resets or rebuilds the item container table.
 - **Version validation** — checks the game build and hook signature before initialization.
 
 ## Showcase
@@ -59,9 +59,9 @@ The following ammunition types are included in the default configuration:
 | Molotov | `molotov` | 10 |
 | Sticky Bomb | `sticky_bomb` | 10 |
 | Flashbang | `flashbang` | 10 |
-| Speargun | `speargun` | 10 |
-| Flare Gun | `flare_gun` | 6 |
-| Stun Gun | `stun_gun` | 12 |
+| Speargun | `speargun` | 20 |
+| Flare Gun | `flare_gun` | 12 |
+| Stun Gun | `stun_gun` | 24 |
 
 All values can be individually customized in the `[ammo]` section of `vi-ammo-capacity.ini`.
 
@@ -72,33 +72,23 @@ The plugin is configured through `vi-ammo-capacity.ini`.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Enables ammunition capacity overrides. |
-| `patch_containers` | `true` | Applies configured limits to inventory containers. |
-| `auto_reapply` | `false` | Checks once per second and re-applies limits if another mod resets or rebuilds the container table. |
+| `patch_containers` | `true` | Applies configured limits to inventory containers and automatically re-applies them if reset by another mod. |
 | `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
 
 Ammunition types without a configured override retain their original limits.
 
 **Restart the game after editing `vi-ammo-capacity.ini`** — changes are only loaded at startup.
 
-> [!TIP]
-> **Limits resetting or not working?** Set `auto_reapply = true` in `vi-ammo-capacity.ini` and restart the game. 
-
 ## Compatibility
 
-**Build SDK:** VISE 1.2.0 (runtime testing on VISE 1.x pending).
+**Build SDK:** VISE 1.2.6.
 
-**Tested with:** Vodka **0.9.2**, darner **v2026.12.25.01** and VISE **0.9.8**.
-
-This plugin is intended for **Story Mode only**.
+**Tested with:** Vodka **0.9.2**, darner **v2026.12.30.01**.
 
 Avoid using other plugins that modify ammunition carry limits simultaneously, as they may cause conflicts.
 
-If you use wardrobe or catalog mods that add items to shops and reset ammo limits (for example **Leonida Outfitters** / `WardrobeStudioArchives.dll`), set `auto_reapply = true` in `vi-ammo-capacity.ini`.
+Compatible with wardrobe and catalog mods that rebuild the item table (such as **Leonida Outfitters** / `WardrobeStudioArchives.dll`) — configured limits are re-applied automatically.
 
 ## Credits
 
 The ammunition carry limit hook RVA and byte signature were adapted from [Rushzel/rushzel-qol](https://github.com/Rushzel/rushzel-qol) (MIT licensed).
-
----
-
-Developed by **Nereziel**.
