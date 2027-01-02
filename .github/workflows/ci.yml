@@ -197,9 +197,9 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
           ## Installation
 
-          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) **1.2.6 or newer** ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.2.6.
+          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) **1.2.5 or newer** ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.2.6.
 
-          1. Make sure VISE 1.2.6+ is installed, then close the game.
+          1. Make sure VISE 1.2.5+ is installed, then close the game.
           2. Download the versioned ZIP under **Assets** (not the source code archive).
           3. Extract the `plugins/` folder from the ZIP into your runner directory (contains `plugins/vi-ammo-capacity.asi` and `plugins/vi-ammo-capacity.ini`). The INI is optional and is generated automatically if missing.
           4. Configure limits in-game via **Pause → VISE Plugins → VI Ammo Capacity** (changes apply immediately and save to `vi-ammo-capacity.ini`), or edit the INI file directly.

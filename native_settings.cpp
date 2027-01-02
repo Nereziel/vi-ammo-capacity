@@ -37,13 +37,22 @@ int32_t snapToStep(int32_t value, int32_t lo, int32_t hi, int32_t step) noexcept
     return static_cast<int32_t>(std::clamp<int64_t>(snapped, lo, hi));
 }
 
+// MISC::GET_GAME_TIMER hash (used only on VISE 1.2.5 fallback when on_settings_page_closed is absent).
+constexpr uint64_t NativeGetGameTimer = 0x582C0998B0981713ULL;
+
 bool NativeSettingsMenu::supported(const vise_gameui_api_v1& ui) noexcept {
-    // on_settings_page_closed is the last member used and first shipped in VISE 1.2.6.
+    // Core native Settings page surface available since VISE 1.2.0 / 1.2.5.
     return ui.version == VISE_GAMEUI_API_VERSION && ui.available && ui.ctx &&
-           ui.size >= offsetof(vise_gameui_api_v1, on_settings_page_closed) + sizeof(ui.on_settings_page_closed) &&
+           ui.size >= offsetof(vise_gameui_api_v1, settings_page_is_open) + sizeof(ui.settings_page_is_open) &&
            ui.settings_page_create && ui.settings_page_destroy && ui.settings_page_tab_add &&
            ui.settings_page_section_add && ui.settings_page_row_add && ui.settings_page_row_poll &&
-           ui.settings_page_open && ui.on_settings_page_closed;
+           ui.settings_page_open && ui.settings_page_is_open;
+}
+
+bool NativeSettingsMenu::supportsClose(const vise_gameui_api_v1& ui) noexcept {
+    // Added in VISE 1.2.6 for immediate zero-tick cleanup on page close.
+    return ui.size >= offsetof(vise_gameui_api_v1, on_settings_page_closed) + sizeof(ui.on_settings_page_closed) &&
+           ui.on_settings_page_closed;
 }
 
 bool NativeSettingsMenu::bind(const vise_gameui_api_v1& ui, MenuBackend& backend) noexcept {
@@ -51,6 +60,8 @@ bool NativeSettingsMenu::bind(const vise_gameui_api_v1& ui, MenuBackend& backend
     std::lock_guard<std::mutex> lock(mutex_);
     if (page_ != 0) return false;
     ui_ = ui;
+    hasClose_ = supportsClose(ui);
+    watching_ = false;
     backend_ = &backend;
     stopping_ = false;
     return true;
@@ -163,6 +174,39 @@ void NativeSettingsMenu::release() noexcept {
     page_ = 0;
     enabledRow_ = 0;
     rows_ = {};
+    watching_ = false;
+    clockSample_.reset();
+    missingClock_ = 0;
+    hasOpenPage_.store(false, std::memory_order_release);
+}
+
+bool NativeSettingsMenu::resumed(const vise::Host& host) noexcept {
+    int32_t open = 0;
+    if (ui_.settings_page_is_open(ui_.ctx, page_, &open) != VISE_OK || open) {
+        clockSample_.reset();
+        missingClock_ = 0;
+        return false;
+    }
+    vise_native_ctx_v1 timer{};
+    timer.size = sizeof(timer);
+    if (host.invoke_native(NativeGetGameTimer, &timer) != VISE_OK || !timer.return_count) {
+        clockSample_.reset();
+        return ++missingClock_ >= 3;
+    }
+    missingClock_ = 0;
+    const auto now = static_cast<uint32_t>(timer.returns[0]);
+    if (!clockSample_) clockSample_ = now;
+    return *clockSample_ != now;
+}
+
+void NativeSettingsMenu::tick(const vise::Host& host) noexcept {
+    if (!hasOpenPage_.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || opening_ || !page_ || watching_) return;
+    if (resumed(host)) {
+        collect();
+        release();
+    }
 }
 
 int32_t NativeSettingsMenu::select() noexcept {
@@ -186,17 +230,22 @@ int32_t NativeSettingsMenu::select() noexcept {
             return 1;
         }
         const uint32_t id = page_;
-        lock.unlock(); // Registration waits for in-flight close callbacks, which take this lock.
-        const vise_status_t rc = ui_.on_settings_page_closed(ui_.ctx, id, &NativeSettingsMenu::onClosed, this);
-        lock.lock();
-        if (rc != VISE_OK) {
-            log(VISE_LOG_WARN, "vi-ammo-capacity: could not watch the settings page");
-            if (page_ == id) release();
-            return 1;
+        watching_ = false;
+        if (hasClose_) {
+            lock.unlock(); // Registration waits for in-flight close callbacks, which take this lock.
+            const vise_status_t rc = ui_.on_settings_page_closed(ui_.ctx, id, &NativeSettingsMenu::onClosed, this);
+            lock.lock();
+            if (rc == VISE_OK) {
+                watching_ = true;
+                lastWatched_ = id;
+            } else {
+                log(VISE_LOG_WARN, "vi-ammo-capacity: close callback unavailable; falling back to resume poll");
+            }
         }
-        lastWatched_ = id;
         if (page_ != id || stopping_) return 1;
     }
+    clockSample_.reset();
+    missingClock_ = 0;
     opening_ = true;
     const uint32_t id = page_;
     lock.unlock(); // Opening can route UI events synchronously.
@@ -206,7 +255,9 @@ int32_t NativeSettingsMenu::select() noexcept {
     if (rc != VISE_OK) {
         log(VISE_LOG_WARN, "vi-ammo-capacity: could not open the settings page");
         if (!reuse && page_ == id) release();
+        return 1;
     }
+    if (!watching_) hasOpenPage_.store(true, std::memory_order_release);
     return 1;
 }
 
@@ -228,7 +279,7 @@ bool NativeSettingsMenu::stop() noexcept {
         stopping_ = true;
         watched = lastWatched_;
     }
-    if (watched && ui_.on_settings_page_closed) {
+    if (watched && hasClose_ && ui_.on_settings_page_closed) {
         // Waits for in-flight close callbacks, even when the page is already gone.
         ui_.on_settings_page_closed(ui_.ctx, watched, nullptr, nullptr);
     }
@@ -262,8 +313,12 @@ int32_t VISE_CALL onSelect(void* user, vise_handle_t) {
 
 void logUnsupported() {
     menuHost.log(VISE_LOG_WARN,
-                 "vi-ammo-capacity: in-game settings need VISE 1.2.6 or newer with native Settings pages; "
+                 "vi-ammo-capacity: in-game settings need VISE 1.2.5 or newer with native Settings pages; "
                  "edit vi-ammo-capacity.ini instead");
+}
+
+void VISE_CALL onFallbackTick(void*, double) {
+    menu.tick(menuHost);
 }
 
 Attempt tryRegister() {
@@ -287,6 +342,15 @@ Attempt tryRegister() {
         menuHost.log(VISE_LOG_WARN, line);
         return rc == VISE_ERR_NOT_SUPPORTED ? Attempt::Unsupported : Attempt::Retry;
     }
+    if (!menu.hasCloseCallback() && retryTick.id == 0) {
+        // VISE 1.2.5 lacks on_settings_page_closed; register a dormant resume-collect tick.
+        if (menuHost.register_tick(&onFallbackTick, nullptr, &retryTick) != VISE_OK) {
+            retryTick = {};
+            menuHost.log(VISE_LOG_WARN, "vi-ammo-capacity: VISE 1.2.5 fallback tick unavailable");
+        } else {
+            menuHost.log(VISE_LOG_INFO, "vi-ammo-capacity: in-game settings using VISE 1.2.5 resume-collect mode");
+        }
+    }
     menuHost.log(VISE_LOG_INFO, "vi-ammo-capacity: in-game settings available under Pause > VISE Plugins > VI Ammo Capacity");
     return Attempt::Registered;
 #else
@@ -295,7 +359,11 @@ Attempt tryRegister() {
 }
 
 void VISE_CALL onRetryTick(void*, double dt) {
-    if (settled.load(std::memory_order_relaxed)) return; // Dormant after registration.
+    if (settled.load(std::memory_order_relaxed)) {
+        // If registered on VISE 1.2.5 (no close callback), reuse this tick for resume collection.
+        menu.tick(menuHost);
+        return;
+    }
     retryIn -= dt;
     if (retryIn > 0) return;
     retryIn = RetrySeconds;
