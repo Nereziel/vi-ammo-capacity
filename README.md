@@ -24,6 +24,8 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 
 ## Showcase
 
+![Native VISE Settings](img/native_vise_settings.png)
+
 ![Buy Ammo](img/buy_ammo.png)
 ![Weapon Wheel](img/weapon_wheel.png)
 
