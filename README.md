@@ -97,7 +97,7 @@ Edits made directly to `vi-ammo-capacity.ini` while the game is running are load
 
 **Build SDK:** VISE 1.2.6.
 
-**Previously tested runner:** darner **v2026.12.30.01**.
+**Tested runner:** Darner **v2027.01.01.01**.
 
 **VISE 1.2.6:** SDK build target; in-game validation of the native settings integration is pending.
 
