@@ -123,7 +123,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: letilav0/VISE
-          ref: v1.2.0
+          ref: v1.2.6
           path: .vise
           persist-credentials: false
       - name: Build Windows x64 plugin
@@ -132,7 +132,7 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
           mkdir dist
-          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /LD /I.vise\sdk\include vi-ammo-capacity.cpp /link /OUT:dist\vi-ammo-capacity.asi
+          cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /LD /I.vise\sdk\include /I.vise\core\include vi-ammo-capacity.cpp native_settings.cpp /link /OUT:dist\vi-ammo-capacity.asi
           if errorlevel 1 exit /b 1
           copy vi-ammo-capacity.ini dist\
           if errorlevel 1 exit /b 1
@@ -144,9 +144,17 @@ jobs:
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          cl /nologo /std:c++20 /EHsc /W4 /I.vise\sdk\include tests\config.cpp /Fe:config-test.exe
+          cl /nologo /std:c++20 /EHsc /W4 /I.vise\sdk\include /I.vise\core\include tests\config.cpp native_settings.cpp /Fe:config-test.exe
           if errorlevel 1 exit /b 1
           config-test.exe || exit /b 1
+      - name: Test native settings menu lifecycle
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++20 /EHsc /W4 /I.vise\sdk\include /I.vise\core\include tests\native_settings_test.cpp native_settings.cpp /Fe:native-settings-test.exe
+          if errorlevel 1 exit /b 1
+          native-settings-test.exe || exit /b 1
       - name: Package
         shell: pwsh
         run: |
@@ -190,15 +198,14 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
           ## Installation
 
-          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.2.0.
+          Requires GTA VI Story Mode 1.0.2.1 and [VISE](https://github.com/letilav0/VISE) **1.2.6 or newer** ([Download](https://github.com/letilav0/VISE/releases/latest)) (Windows x64). Built against VISE SDK 1.2.6.
 
-          1. Make sure VISE is installed, then close the game.
+          1. Make sure VISE 1.2.6+ is installed, then close the game.
           2. Download the versioned ZIP under **Assets** (not the source code archive).
           3. Extract the `plugins/` folder from the ZIP into your runner directory (contains `plugins/vi-ammo-capacity.asi` and `plugins/vi-ammo-capacity.ini`). The INI is optional and is generated automatically if missing.
-          4. Edit the INI file to set your preferred ammunition limits, then restart the game.
+          4. Configure limits in-game via **Pause → VISE Plugins → VI Ammo Capacity** (changes apply immediately and save to `vi-ammo-capacity.ini`), or edit the INI file directly.
 
           When updating, replace only the ASI to preserve your customized INI.
-          Restart the game after changing the configuration.
 
           ## Compatibility
 
