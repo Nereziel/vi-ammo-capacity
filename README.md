@@ -9,7 +9,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ![GTA VI](https://img.shields.io/badge/GTA_VI-Story_Mode-8B5CF6?style=flat-square)
 ![Game Version](https://img.shields.io/badge/Game_Version-1.0.2.1-blue?style=flat-square)
 [![Plugin Version](https://img.shields.io/github/v/release/Nereziel/vi-ammo-capacity?style=flat-square)](https://github.com/Nereziel/vi-ammo-capacity/releases/latest)
-[![VISE](https://img.shields.io/badge/Requires-VISE_1.2.5+-orange?style=flat-square)](https://github.com/letilav0/VISE)
+[![VISE](https://img.shields.io/badge/Requires-VISE_1.2.6+-orange?style=flat-square)](https://github.com/letilav0/VISE)
 
 ## Features
 
@@ -30,7 +30,7 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ## Requirements
 
 - GTA VI Story Mode **1.0.2.1**
-- [VISE](https://github.com/letilav0/VISE) **1.2.5 or newer** ([Download](https://github.com/letilav0/VISE/releases/latest))
+- [VISE](https://github.com/letilav0/VISE) **1.2.6 or newer** ([Download](https://github.com/letilav0/VISE/releases/latest))
 
 ## Installation
 
@@ -70,7 +70,7 @@ All values can be individually customized in the `[ammo]` section of `vi-ammo-ca
 
 ## Configuration
 
-### In-game settings (VISE 1.2.5+)
+### In-game settings (VISE 1.2.6+)
 
 Open **Pause → VISE Plugins → VI Ammo Capacity** to toggle the plugin or adjust any supported ammo type while playing:
 
@@ -86,7 +86,7 @@ The plugin is configured through `vi-ammo-capacity.ini`.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Enables ammunition capacity overrides. |
-| `in_game_menu` | `true` | Adds **VI Ammo Capacity** to **Pause → VISE Plugins** (requires VISE 1.2.5+). |
+| `in_game_menu` | `true` | Adds **VI Ammo Capacity** to **Pause → VISE Plugins** (requires VISE 1.2.6+). |
 | `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
 
 Setting an ammunition type to `0` or omitting it from `[ammo]` retains its original game limit.

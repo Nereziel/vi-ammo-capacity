@@ -24,7 +24,6 @@ struct FakeGameUi {
     uint32_t nextPage = 1;
     uint32_t activePage = 0;
     bool openAccepted = true;
-    bool pageOpen = false;
     int openCalls = 0;
     int destroyCalls = 0;
     int createCalls = 0;
@@ -105,11 +104,6 @@ struct FakeGameUi {
             ++f->openCalls;
             return f->openAccepted ? VISE_OK : VISE_ERR_UNAVAILABLE;
         };
-        a.settings_page_is_open = [](void* ctx, uint32_t pageId, int32_t* outOpen) -> vise_status_t {
-            auto* f = self(ctx);
-            if (outOpen) *outOpen = (f->activePage == pageId && f->pageOpen) ? 1 : 0;
-            return VISE_OK;
-        };
         a.on_settings_page_closed = [](void* ctx, uint32_t pageId, vise_gameui_settings_page_closed_fn cb, void* user) -> vise_status_t {
             auto* f = self(ctx);
             if (!cb) {
@@ -177,17 +171,10 @@ int main() {
     FakeGameUi fake;
     auto api = fake.api();
 
-    // Version / table size gate: VISE 1.2.5 (no on_settings_page_closed) is supported via resume polling;
-    // older tables missing settings_page_is_open are rejected.
+    // Version / table size gate: older VISE without on_settings_page_closed must be rejected.
     assert(vi_ammo::NativeSettingsMenu::supported(api));
-    assert(vi_ammo::NativeSettingsMenu::supportsClose(api));
-    auto api125 = api;
-    api125.size = static_cast<uint32_t>(offsetof(vise_gameui_api_v1, on_settings_page_closed));
-    api125.on_settings_page_closed = nullptr;
-    assert(vi_ammo::NativeSettingsMenu::supported(api125));
-    assert(!vi_ammo::NativeSettingsMenu::supportsClose(api125));
     auto oldApi = api;
-    oldApi.size = static_cast<uint32_t>(offsetof(vise_gameui_api_v1, settings_page_is_open));
+    oldApi.size = static_cast<uint32_t>(offsetof(vise_gameui_api_v1, on_settings_page_closed));
     assert(!vi_ammo::NativeSettingsMenu::supported(oldApi));
     auto noAvail = api;
     noAvail.available = 0;
@@ -268,36 +255,6 @@ int main() {
     a.merge(b);
     assert(a.enabled.has_value() && !*a.enabled);
     assert(a.caps[0] == 400u && a.caps[1] == 0u);
-
-    // VISE 1.2.5 fallback: no on_settings_page_closed; edits are collected on resume tick.
-    {
-        FakeGameUi fake125;
-        auto a125 = fake125.api();
-        a125.size = static_cast<uint32_t>(offsetof(vise_gameui_api_v1, on_settings_page_closed));
-        a125.on_settings_page_closed = nullptr;
-        FakeBackend b125;
-        b125.state.enabled = true;
-        b125.state.maxCap = 9999;
-        b125.state.count = 1;
-        b125.state.ammo[0] = {"Pistol", "Handguns", 300, 100, 10};
-        vi_ammo::NativeSettingsMenu m125;
-        assert(m125.bind(a125, b125));
-        assert(!m125.hasCloseCallback());
-        assert(m125.select() == 1);
-        fake125.rows[0].intValue = 0;
-        fake125.rows[1].intValue = 420;
-        fake125.pageOpen = false;
-        vise::Host emptyHost(nullptr);
-        // Without timer native, collects after 3 closed samples.
-        m125.tick(emptyHost);
-        m125.tick(emptyHost);
-        assert(b125.submitCalls == 0);
-        m125.tick(emptyHost);
-        assert(b125.submitCalls == 1);
-        assert(!b125.state.enabled && b125.state.ammo[0].cap == 420);
-        assert(fake125.destroyCalls == 1 && m125.page() == 0);
-        assert(m125.stop());
-    }
 
     std::cout << "Native settings menu tests passed.\n";
     return 0;
