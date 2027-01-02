@@ -9,15 +9,18 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ![GTA VI](https://img.shields.io/badge/GTA_VI-Story_Mode-8B5CF6?style=flat-square)
 ![Game Version](https://img.shields.io/badge/Game_Version-1.0.2.1-blue?style=flat-square)
 [![Plugin Version](https://img.shields.io/github/v/release/Nereziel/vi-ammo-capacity?style=flat-square)](https://github.com/Nereziel/vi-ammo-capacity/releases/latest)
-[![VISE](https://img.shields.io/badge/Requires-VISE-orange?style=flat-square)](https://github.com/letilav0/VISE)
+[![VISE](https://img.shields.io/badge/Requires-VISE_1.2.6+-orange?style=flat-square)](https://github.com/letilav0/VISE)
 
 ## Features
 
+- **Native in-game settings** — configure all supported ammo limits directly in-game under **Pause → VISE Plugins → VI Ammo Capacity** using the official VISE native Settings API.
+- **Instant apply & automatic save** — changes take effect immediately without restarting the game and are saved automatically to `vi-ammo-capacity.ini` while preserving your existing comments, formatting, and unknown entries.
+- **Restore defaults** — reset individual ammo types or all limits to their original game defaults via native **Restore Default** / **Restore All** (setting an ammo value to `0` keeps the game default).
 - **Custom ammunition capacity** — increase or decrease individual ammunition carry limits.
 - **Inventory integration** — applies configured limits to matching inventory containers.
-- **Lightweight design** — no per-tick callback, no background thread when the catalog hook is active, single 144-byte lookup array.
+- **Lightweight design** — no per-tick callback, no background thread when the catalog hook is active, no polling while the settings menu is closed, single 144-byte lookup path.
 - **Automatic initialization & persistence** — applies inventory limits synchronously on catalog activation (before save load) and automatically re-applies them if another mod resets or rebuilds the item container table.
-- **Version validation** — checks the game build and hook signature before initialization.
+- **Version validation** — checks the game build, hook signature, and VISE native Settings API before initialization.
 
 ## Showcase
 
@@ -27,14 +30,14 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 ## Requirements
 
 - GTA VI Story Mode **1.0.2.1**
-- [VISE](https://github.com/letilav0/VISE) ([Download](https://github.com/letilav0/VISE/releases/latest))
+- [VISE](https://github.com/letilav0/VISE) **1.2.6 or newer** ([Download](https://github.com/letilav0/VISE/releases/latest))
 
 ## Installation
 
 1. Download the versioned Windows x64 ZIP from the [latest release](https://github.com/Nereziel/vi-ammo-capacity/releases/latest).
 2. Extract `vi-ammo-capacity.asi` into your runner's `plugins/` directory.
 3. Launch the game. If `vi-ammo-capacity.ini` is missing, the plugin creates it with the default settings automatically. A sample INI is also included in the ZIP.
-4. Adjust the configuration to your preferences and restart the game.
+4. Configure limits in-game via **Pause → VISE Plugins → VI Ammo Capacity**, or edit `vi-ammo-capacity.ini` directly.
 
 When updating, replace only the ASI to keep your customized INI. The plugin never overwrites an existing configuration.
 
@@ -67,17 +70,28 @@ All values can be individually customized in the `[ammo]` section of `vi-ammo-ca
 
 ## Configuration
 
+### In-game settings (VISE 1.2.6+)
+
+Open **Pause → VISE Plugins → VI Ammo Capacity** to toggle the plugin or adjust any supported ammo type while playing:
+
+- Changes apply immediately (updating both the capacity hook and live inventory containers) and save automatically to `vi-ammo-capacity.ini` in the background.
+- Existing comments, formatting, key ordering, and unknown sections/keys in your INI are preserved.
+- Setting an ammo type to `0` keeps the original game default limit.
+- Use native **Restore Default** to reset the focused ammo limit to its game default (`0`), or **Restore All** to restore **Enabled** (`true`) and every ammo limit to its game default.
+
+### INI file
+
 The plugin is configured through `vi-ammo-capacity.ini`.
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Enables ammunition capacity overrides. |
-| `patch_containers` | `true` | Applies configured limits to inventory containers and automatically re-applies them if reset by another mod. |
+| `in_game_menu` | `true` | Adds **VI Ammo Capacity** to **Pause → VISE Plugins** (requires VISE 1.2.6+). |
 | `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
 
-Ammunition types without a configured override retain their original limits.
+Setting an ammunition type to `0` or omitting it from `[ammo]` retains its original game limit.
 
-**Restart the game after editing `vi-ammo-capacity.ini`** — changes are only loaded at startup.
+Edits made directly to `vi-ammo-capacity.ini` while the game is running are loaded on the next launch.
 
 ## Compatibility
 

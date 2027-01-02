@@ -2,9 +2,14 @@
 // Target: GTA VI Story Mode 1.0.2.1 (x64).
 // Limit hook RVA and byte signature adapted from Rushzel/rushzel-qol (MIT).
 // Zero per-tick overhead: applies once on startup, patches containers before save load, restores on shutdown.
+// In-game settings (native_settings.cpp) apply edits at runtime and save them back to the INI.
 #include <vise.hpp>
+#include "native_settings.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
@@ -14,9 +19,11 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -25,43 +32,63 @@
 
 namespace {
 
-constexpr std::string_view PluginVersion = "1.0.5";
+constexpr std::string_view PluginVersion = "1.1.0";
 // Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
 #define VI_AMMO_DIAG 0
 
 struct KnownAmmo {
     uint32_t hash;
-    const char* name;
+    const char* name;  // INI key
+    const char* label; // In-game settings label
+    const char* group; // In-game settings section
+    uint32_t step;     // In-game slider step
 };
+
+constexpr const char* Handguns = "Handguns";
+constexpr const char* SmgsShotguns = "SMGs & Shotguns";
+constexpr const char* RiflesMgs = "Rifles & Machine Guns";
+constexpr const char* Heavy = "Heavy";
+constexpr const char* Throwables = "Throwables";
+constexpr const char* Special = "Special";
 
 constexpr KnownAmmo KnownAmmoTable[] = {
     // Handguns
-    {0x743D4F54, "pistol"},
-    {0x64356159, "revolver"},
+    {0x743D4F54, "pistol", "Pistol", Handguns, 10},
+    {0x64356159, "revolver", "Revolver", Handguns, 10},
     // SMGs & Shotguns
-    {0x6C7D23B8, "smg"},
-    {0x90083D3B, "shotgun"},
+    {0x6C7D23B8, "smg", "SMG", SmgsShotguns, 10},
+    {0x90083D3B, "shotgun", "Shotgun", SmgsShotguns, 10},
     // Rifles & Machine Guns
-    {0x0D05319F, "rifle"},
-    {0x7BCB8955, "marksman_rifle"},
-    {0x4C98087B, "sniper_rifle"},
-    {0x6AA1343F, "machine_gun"},
-    {0x0FBFDA6F, "small_game_rifle"},
+    {0x0D05319F, "rifle", "Rifle", RiflesMgs, 10},
+    {0x7BCB8955, "marksman_rifle", "Marksman Rifle", RiflesMgs, 10},
+    {0x4C98087B, "sniper_rifle", "Sniper Rifle", RiflesMgs, 10},
+    {0x6AA1343F, "machine_gun", "Machine Gun", RiflesMgs, 10},
+    {0x0FBFDA6F, "small_game_rifle", "Small Game Rifle", RiflesMgs, 10},
     // Heavy
-    {0x57BD498F, "grenade_launcher"},
-    {0x96A68870, "rpg"},
+    {0x57BD498F, "grenade_launcher", "Grenade Launcher", Heavy, 1},
+    {0x96A68870, "rpg", "RPG", Heavy, 1},
     // Throwables
-    {0x2144350E, "grenade"},
-    {0x5633F9D5, "molotov"},
-    {0xF84B15C2, "sticky_bomb"},
-    {0x9AAA64AC, "flashbang"},
+    {0x2144350E, "grenade", "Grenade", Throwables, 1},
+    {0x5633F9D5, "molotov", "Molotov", Throwables, 1},
+    {0xF84B15C2, "sticky_bomb", "Sticky Bomb", Throwables, 1},
+    {0x9AAA64AC, "flashbang", "Flashbang", Throwables, 1},
     // Special
-    {0x785B097B, "speargun"},
-    {0x171F0CF9, "flare_gun"},
-    {0x7EE6CAA1, "stun_gun"},
+    {0x785B097B, "speargun", "Speargun", Special, 1},
+    {0x171F0CF9, "flare_gun", "Flare Gun", Special, 1},
+    {0x7EE6CAA1, "stun_gun", "Stun Gun", Special, 1},
 };
 
 constexpr size_t AmmoCount = std::size(KnownAmmoTable);
+static_assert(AmmoCount <= vi_ammo::MaxMenuAmmo, "settings menu capacity");
+
+// Flat hash array (72 bytes) derived at compile time from KnownAmmoTable so the
+// capacity hook scans ~1.1 cache lines instead of striding across string pointers.
+constexpr auto makeAmmoHashes() {
+    std::array<uint32_t, AmmoCount> out{};
+    for (size_t i = 0; i < AmmoCount; ++i) out[i] = KnownAmmoTable[i].hash;
+    return out;
+}
+alignas(64) constexpr auto AmmoHashes = makeAmmoHashes();
 
 struct AmmoEntry {
     uint32_t hash = 0;
@@ -73,11 +100,6 @@ struct AmmoEntry {
     bool hasContainer = false;
 };
 
-struct Slot {
-    uint32_t hash = 0;
-    uint32_t target = 0;
-};
-
 vise::Host host(nullptr);
 vise_handle_t hook{};
 vise_handle_t catalogHook{};
@@ -87,13 +109,17 @@ std::atomic<bool> stopWatcher{false};
 std::mutex patchMutex;
 std::thread earlyWatcher;
 
-bool cfgEnabled = true;
-bool cfgPatchContainers = true;
+// Changed at runtime by the in-game settings (under patchMutex); read lock-free by hooks.
+constexpr uint32_t MaxAllowedCap = 65535;
+std::atomic<bool> cfgEnabled{true};
+bool cfgInGameMenu = true;
 uint32_t cfgMaxCap = 9999;
+std::filesystem::path cfgFile;
 
+// entries[] is guarded by patchMutex. The capacity hook only reads hookTargets
+// (indexed like KnownAmmoTable; 0 = no override), so runtime edits never race it.
 std::array<AmmoEntry, AmmoCount> entries{};
-std::array<Slot, AmmoCount> hookSlots{};
-size_t hookCount = 0;
+alignas(64) std::array<std::atomic<uint32_t>, AmmoCount> hookTargets{};
 
 #if VI_AMMO_DIAG
 constexpr size_t DiagSize = 64; // power of two
@@ -138,12 +164,13 @@ void recordUnknown(uint32_t hash, int64_t base) {
 constexpr std::string_view DefaultConfig = R"INI(; vi-ammo-capacity configuration (GTA VI Story Mode 1.0.2.1)
 ; Place this file next to vi-ammo-capacity.asi inside your runner's plugins\ folder.
 ;
-; All caps are plain positive integers (fixed maxammo overrides).
+; All caps are plain integers (fixed maxammo overrides); 0 keeps the game default.
+; You can also change them in-game: Pause > VISE Plugins > VI Ammo Capacity (VISE 1.2.6+).
 
 [general]
 enabled = true
-; Also raise the matching inventory container max count (recommended)
-patch_containers = true
+; Add VI Ammo Capacity to Pause > VISE Plugins (requires VISE 1.2.6+)
+in_game_menu = true
 ; Hard safety ceiling for any configured ammo limit (1..65535)
 max_cap = 9999
 
@@ -270,8 +297,8 @@ bool loadConfig(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in.is_open()) return false;
 
-    cfgEnabled = true;
-    cfgPatchContainers = true;
+    cfgEnabled.store(true, std::memory_order_relaxed);
+    cfgInGameMenu = true;
     cfgMaxCap = 9999;
     for (size_t i = 0; i < AmmoCount; ++i) {
         entries[i] = AmmoEntry{KnownAmmoTable[i].hash, KnownAmmoTable[i].name, 0, 0, 0, 0, false};
@@ -295,16 +322,21 @@ bool loadConfig(const std::filesystem::path& path) {
         if (section == "general") {
             const std::string lk = lower(key);
             if (lk == "enabled") {
-                if (!parseBool(val, cfgEnabled)) {
+                bool enabled = true;
+                if (parseBool(val, enabled)) {
+                    cfgEnabled.store(enabled, std::memory_order_relaxed);
+                } else {
                     host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'enabled' ('" + val + "')");
                 }
-            } else if (lk == "patch_containers") {
-                if (!parseBool(val, cfgPatchContainers)) {
-                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'patch_containers' ('" + val + "')");
+            } else if (lk == "in_game_menu") {
+                if (!parseBool(val, cfgInGameMenu)) {
+                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'in_game_menu' ('" + val + "')");
                 }
+            } else if (lk == "patch_containers") {
+                // Legacy key from older INIs; container patching is now always enabled.
             } else if (lk == "max_cap") {
                 uint32_t m = 0;
-                if (parseUInt(val, m) && m >= 1 && m <= 65535) {
+                if (parseUInt(val, m) && m >= 1 && m <= MaxAllowedCap) {
                     cfgMaxCap = m;
                 } else {
                     host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid max_cap '" + val + "' (expected 1..65535); keeping " + std::to_string(cfgMaxCap));
@@ -317,10 +349,10 @@ bool loadConfig(const std::filesystem::path& path) {
             uint32_t cap = 0;
             if (idx >= AmmoCount) {
                 host.log(VISE_LOG_WARN, "vi-ammo-capacity: unknown [ammo] key '" + key + "' ignored");
-            } else if (!parseUInt(val, cap) || cap < 1) {
-                host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid ammo cap for '" + key + "': '" + val + "' (expected positive integer)");
+            } else if (!parseUInt(val, cap)) {
+                host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid ammo cap for '" + key + "': '" + val + "' (expected 0 or a positive integer)");
             } else {
-                entries[idx].cap = cap;
+                entries[idx].cap = cap; // 0 = game default (no override)
             }
         }
     }
@@ -347,6 +379,194 @@ ConfigLoad loadOrCreateConfig(const std::filesystem::path& path) {
     default:
         return ConfigLoad::Failed;
     }
+}
+
+std::string updateIniLineValue(std::string_view line, std::string_view newValue) {
+    // Preserve indentation, key spelling, separator spacing, and trailing comment.
+    const size_t eq = line.find('=');
+    if (eq == std::string_view::npos) return std::string(line);
+    size_t valStart = eq + 1;
+    while (valStart < line.size() && (line[valStart] == ' ' || line[valStart] == '\t')) ++valStart;
+    size_t valEnd = line.find_first_of(";#", valStart);
+    if (valEnd == std::string_view::npos) valEnd = line.size();
+    while (valEnd > valStart && (line[valEnd - 1] == ' ' || line[valEnd - 1] == '\t')) --valEnd;
+    std::string out;
+    out.reserve(line.size() + newValue.size());
+    out.append(line.substr(0, valStart));
+    out.append(newValue);
+    out.append(line.substr(valEnd));
+    return out;
+}
+
+std::string updateConfigText(std::string_view existing, const vi_ammo::MenuEdits& updates) {
+    const std::string_view nl = existing.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos < existing.size()) {
+        const size_t end = existing.find('\n', pos);
+        if (end == std::string_view::npos) {
+            lines.emplace_back(existing.substr(pos));
+            break;
+        }
+        std::string_view line = existing.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        lines.emplace_back(line);
+        pos = end + 1;
+    }
+
+    bool wroteEnabled = !updates.enabled.has_value();
+    std::array<bool, AmmoCount> wroteCap{};
+    for (size_t i = 0; i < AmmoCount; ++i) wroteCap[i] = !updates.caps[i].has_value();
+
+    std::string section;
+    size_t lastGeneralLine = std::string::npos;
+    size_t lastAmmoLine = std::string::npos;
+    size_t generalHeaderLine = std::string::npos;
+    size_t ammoHeaderLine = std::string::npos;
+
+    for (size_t idx = 0; idx < lines.size(); ++idx) {
+        std::string& line = lines[idx];
+        std::string_view code = line;
+        const size_t comment = code.find_first_of(";#");
+        if (comment != std::string_view::npos) code = code.substr(0, comment);
+        const std::string t = trim(code);
+        if (t.empty()) continue;
+
+        if (t.front() == '[' && t.back() == ']') {
+            section = lower(trim(std::string_view(t).substr(1, t.size() - 2)));
+            if (section == "general") generalHeaderLine = idx;
+            else if (section == "ammo") ammoHeaderLine = idx;
+            continue;
+        }
+        if (section == "general") lastGeneralLine = idx;
+        else if (section == "ammo") lastAmmoLine = idx;
+
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = trim(std::string_view(t).substr(0, eq));
+        if (section == "general" && updates.enabled && lower(key) == "enabled") {
+            line = updateIniLineValue(line, *updates.enabled ? "true" : "false");
+            wroteEnabled = true;
+        } else if (section == "ammo") {
+            const size_t ai = findAmmoIndex(key);
+            if (ai < AmmoCount && updates.caps[ai]) {
+                line = updateIniLineValue(line, std::to_string(*updates.caps[ai]));
+                wroteCap[ai] = true;
+            }
+        }
+    }
+
+    // Collect missing ammo keys and missing enabled key.
+    std::vector<std::string> missingAmmo;
+    for (size_t i = 0; i < AmmoCount; ++i) {
+        if (!wroteCap[i]) {
+            missingAmmo.push_back(std::string(KnownAmmoTable[i].name) + " = " + std::to_string(*updates.caps[i]));
+        }
+    }
+
+    auto insertAfter = [&](size_t at, const std::vector<std::string>& extra) {
+        if (extra.empty()) return;
+        lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(at + 1), extra.begin(), extra.end());
+    };
+
+    // Insert into ammo first if ammo appears after general so general indices stay valid.
+    const bool ammoAfterGeneral = (ammoHeaderLine != std::string::npos && generalHeaderLine != std::string::npos &&
+                                   ammoHeaderLine > generalHeaderLine);
+    auto appendGeneral = [&]() {
+        if (wroteEnabled) return;
+        const std::string entry = std::string("enabled = ") + (*updates.enabled ? "true" : "false");
+        if (generalHeaderLine != std::string::npos) {
+            const size_t at = lastGeneralLine != std::string::npos ? lastGeneralLine : generalHeaderLine;
+            insertAfter(at, {entry});
+            if (ammoHeaderLine != std::string::npos && ammoHeaderLine > at) ++ammoHeaderLine;
+            if (lastAmmoLine != std::string::npos && lastAmmoLine > at) ++lastAmmoLine;
+        } else {
+            if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
+            lines.emplace_back("[general]");
+            lines.push_back(entry);
+        }
+    };
+    auto appendAmmo = [&]() {
+        if (missingAmmo.empty()) return;
+        if (ammoHeaderLine != std::string::npos) {
+            const size_t at = lastAmmoLine != std::string::npos ? lastAmmoLine : ammoHeaderLine;
+            insertAfter(at, missingAmmo);
+            if (generalHeaderLine != std::string::npos && generalHeaderLine > at) generalHeaderLine += missingAmmo.size();
+            if (lastGeneralLine != std::string::npos && lastGeneralLine > at) lastGeneralLine += missingAmmo.size();
+        } else {
+            if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
+            lines.emplace_back("[ammo]");
+            lines.insert(lines.end(), missingAmmo.begin(), missingAmmo.end());
+        }
+    };
+
+    if (ammoAfterGeneral) {
+        appendAmmo();
+        appendGeneral();
+    } else {
+        appendGeneral();
+        appendAmmo();
+    }
+
+    const bool trailingNewline = !existing.empty() && existing.back() == '\n';
+    std::string out;
+    out.reserve(existing.size() + 256);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        out.append(lines[i]);
+        if (i + 1 < lines.size() || trailingNewline) out.append(nl);
+    }
+    return out;
+}
+
+bool writeFileAtomic(const std::filesystem::path& path, std::string_view content) {
+    const std::filesystem::path tmp = path.parent_path() / (path.filename().string() + ".tmp");
+#ifdef _WIN32
+    HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const DWORD size = static_cast<DWORD>(content.size());
+    const bool ok = (size == 0 || (WriteFile(file, content.data(), size, &written, nullptr) && written == size)) &&
+                    FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+#else
+    std::FILE* file = std::fopen(tmp.c_str(), "wb");
+    if (!file) return false;
+    const bool ok = (content.empty() || std::fwrite(content.data(), 1, content.size(), file) == content.size()) &&
+                    std::fclose(file) == 0;
+    if (!ok) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool saveConfigUpdates(const std::filesystem::path& path, const vi_ammo::MenuEdits& updates) {
+    if (updates.empty()) return true;
+    std::string existing;
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (in.is_open()) {
+            existing.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            if (in.bad()) return false;
+        }
+    }
+    const std::string updated = updateConfigText(existing, updates);
+    return writeFileAtomic(path, updated);
 }
 
 // ---- Memory helpers (GTA VI 1.0.2.1) ----
@@ -445,7 +665,7 @@ bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply
     e.applied = cell.value;
     e.hasContainer = true;
 
-    if (cell.value <= cfgMaxCap && e.cap != cell.value) {
+    if (cell.value <= MaxAllowedCap && e.cap != cell.value) {
         if (swapCount(e.container, cell.value, e.cap)) {
             e.applied = e.cap;
             didSwap = true;
@@ -481,34 +701,49 @@ bool ensureContainers(const ContainerTable& tbl, bool isReapply, bool tableChang
     return stillPending;
 }
 
-bool applyStartup() {
-    hookCount = 0;
-    for (auto& e : entries) {
-        if (e.cap == 0) continue;
-        hookSlots[hookCount++] = Slot{e.hash, e.cap};
+void publishHookTargets() {
+    // Caller holds patchMutex (or runs before the hooks are installed).
+    const bool on = cfgEnabled.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < AmmoCount; ++i) {
+        hookTargets[i].store(on ? entries[i].cap : 0, std::memory_order_release);
     }
-    bool anyPatched = false;
-    const bool anyPending = cfgPatchContainers && ensureContainers(readContainerTable(), false, true, anyPatched);
+}
 
-    char summary[160];
+size_t overrideCount() {
+    size_t n = 0;
+    for (const auto& e : entries) {
+        if (e.cap > 0) ++n;
+    }
+    return n;
+}
+
+bool applyStartup() {
+    publishHookTargets();
+    bool anyPatched = false;
+    const bool anyPending = cfgEnabled.load(std::memory_order_relaxed) &&
+                            ensureContainers(readContainerTable(), false, true, anyPatched);
+
+    char summary[192];
     std::snprintf(summary, sizeof(summary),
-                  "vi-ammo-capacity: active on %zu/%zu ammo types (patch_containers=%s)",
-                  hookCount, AmmoCount, cfgPatchContainers ? "on" : "off");
+                  "vi-ammo-capacity: active on %zu/%zu ammo types (enabled=%s)",
+                  overrideCount(), AmmoCount, cfgEnabled.load() ? "on" : "off");
     host.log(VISE_LOG_INFO, summary);
     return anyPending;
 }
 
+void restoreEntry(const ContainerTable& tbl, AmmoEntry& e) {
+    if (!e.hasContainer || !e.container || e.applied == e.stock) return;
+    // Re-verify the container pointer is still live before restoring (guards against table rebuilds).
+    const Cell cur = findContainer(tbl, e.hash);
+    if (cur.address != e.container) return;
+    if (swapCount(e.container, e.applied, e.stock)) {
+        e.applied = e.stock;
+    }
+}
+
 void restoreAll() {
     const ContainerTable tbl = readContainerTable();
-    for (auto& e : entries) {
-        if (!e.hasContainer || !e.container || e.applied == e.stock) continue;
-        // Re-verify the container pointer is still live before restoring (guards against table rebuilds).
-        const Cell cur = findContainer(tbl, e.hash);
-        if (cur.address != e.container) continue;
-        if (swapCount(e.container, e.applied, e.stock)) {
-            e.applied = e.stock;
-        }
-    }
+    for (auto& e : entries) restoreEntry(tbl, e);
 }
 
 #if VI_AMMO_DIAG
@@ -570,6 +805,138 @@ void VISE_CALL onDiagTick(void*, double) {
 #endif
 #endif
 
+// ---- Background INI writer (lazy: only started when the player changes a setting in-game) ----
+std::mutex saveMutex;
+std::condition_variable saveCv;
+vi_ammo::MenuEdits pendingSave{};
+bool stopSaver = false;
+std::thread saverThread;
+
+void runSaver() {
+    for (;;) {
+        vi_ammo::MenuEdits batch;
+        {
+            std::unique_lock<std::mutex> lock(saveMutex);
+            saveCv.wait(lock, [] { return stopSaver || !pendingSave.empty(); });
+            if (pendingSave.empty() && stopSaver) return;
+            batch = pendingSave;
+            pendingSave = {};
+        }
+        if (!cfgFile.empty() && !saveConfigUpdates(cfgFile, batch)) {
+            host.log(VISE_LOG_WARN, "vi-ammo-capacity: failed to save in-game settings to " + cfgFile.string());
+        }
+    }
+}
+
+void enqueueSave(const vi_ammo::MenuEdits& updates) {
+    if (updates.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(saveMutex);
+        pendingSave.merge(updates);
+        if (!saverThread.joinable() && !stopSaver) {
+            saverThread = std::thread(runSaver);
+        }
+    }
+    saveCv.notify_one();
+}
+
+void stopSaveWorker() {
+    std::thread toJoin;
+    {
+        std::lock_guard<std::mutex> lock(saveMutex);
+        stopSaver = true;
+        toJoin = std::move(saverThread);
+    }
+    saveCv.notify_all();
+    if (toJoin.joinable()) toJoin.join();
+}
+
+// ---- Runtime updates from native in-game settings ----
+void applyMenuEdits(const vi_ammo::MenuEdits& edits) {
+    vi_ammo::MenuEdits updates;
+    {
+        std::lock_guard<std::mutex> lock(patchMutex);
+        const bool wasEnabled = cfgEnabled.load(std::memory_order_relaxed);
+        bool enabledChanged = false;
+        if (edits.enabled && *edits.enabled != wasEnabled) {
+            cfgEnabled.store(*edits.enabled, std::memory_order_relaxed);
+            updates.enabled = *edits.enabled;
+            enabledChanged = true;
+        }
+        std::array<bool, AmmoCount> capChanged{};
+        for (size_t i = 0; i < AmmoCount; ++i) {
+            if (!edits.caps[i]) continue;
+            const uint32_t clamped = std::min(*edits.caps[i], cfgMaxCap);
+            if (clamped != entries[i].cap) {
+                entries[i].cap = clamped;
+                updates.caps[i] = clamped;
+                capChanged[i] = true;
+            }
+        }
+        if (updates.empty()) return;
+
+        publishHookTargets();
+
+#ifdef _WIN32
+        if (gameBase) {
+            const ContainerTable tbl = readContainerTable();
+            if (!cfgEnabled.load(std::memory_order_relaxed)) {
+                restoreAll();
+            } else if (tbl.valid()) {
+                for (size_t i = 0; i < AmmoCount; ++i) {
+                    if (!enabledChanged && !capChanged[i]) continue;
+                    if (entries[i].cap == 0) {
+                        restoreEntry(tbl, entries[i]);
+                    } else {
+                        bool didSwap = false;
+                        patchEntryContainer(tbl, entries[i], true, didSwap);
+                    }
+                }
+            }
+        }
+#endif
+    }
+
+    char line[128];
+    std::snprintf(line, sizeof(line),
+                  "vi-ammo-capacity: applied in-game settings (enabled=%s, overrides=%zu/%zu)",
+                  cfgEnabled.load(std::memory_order_relaxed) ? "on" : "off",
+                  overrideCount(), AmmoCount);
+    host.log(VISE_LOG_INFO, line);
+    enqueueSave(updates);
+}
+
+class AmmoMenuBackend final : public vi_ammo::MenuBackend {
+public:
+    vi_ammo::MenuState snapshot() override {
+        vi_ammo::MenuState s;
+        std::lock_guard<std::mutex> lock(patchMutex);
+        s.enabled = cfgEnabled.load(std::memory_order_relaxed);
+        s.maxCap = cfgMaxCap;
+        s.count = AmmoCount;
+        for (size_t i = 0; i < AmmoCount; ++i) {
+            s.ammo[i] = vi_ammo::MenuAmmo{
+                KnownAmmoTable[i].label,
+                KnownAmmoTable[i].group,
+                entries[i].cap,
+                entries[i].hasContainer ? static_cast<uint32_t>(std::min<uint64_t>(entries[i].stock, UINT32_MAX)) : 0u,
+                KnownAmmoTable[i].step,
+            };
+        }
+        return s;
+    }
+
+    void submit(const vi_ammo::MenuEdits& edits) override {
+        applyMenuEdits(edits);
+    }
+
+    void log(vise_log_level_t level, const char* message) override {
+        host.log(level, message);
+    }
+};
+
+AmmoMenuBackend menuBackend;
+
 // ---- Catalog activation hook (GTA VI 1.0.2.1: FUN_1458a5eb0, called by SetCatalog 0x58A5DF0) ----
 // Re-applies container caps synchronously before save deserialization finishes.
 // Does not touch SetCatalog (0x58A5DF0) itself, avoiding conflicts with WardrobeStudioArchives.dll.
@@ -579,11 +946,12 @@ CatalogActivated* originalCatalogActivated = nullptr;
 
 void onCatalogActivated(uintptr_t slot, uintptr_t load, uintptr_t oldCatalog) {
     originalCatalogActivated(slot, load, oldCatalog);
-    if (!active.load(std::memory_order_acquire) || !cfgPatchContainers) return;
+    if (!active.load(std::memory_order_acquire) || !cfgEnabled.load(std::memory_order_acquire)) return;
     const ContainerTable tbl = readContainerTable();
     if (!tbl.valid()) return;
     bool anySwapped = false;
     std::lock_guard<std::mutex> lock(patchMutex);
+    if (!cfgEnabled.load(std::memory_order_relaxed)) return;
     ensureContainers(tbl, true, true, anySwapped);
 }
 #endif
@@ -594,13 +962,17 @@ Limit* original = nullptr;
 
 int64_t capacity(uintptr_t owner, uintptr_t item, uintptr_t c, uintptr_t d) {
     const int64_t base = original(owner, item, c, d);
-    if (base <= 0 || !active.load(std::memory_order_acquire)) return base;
+    if (base <= 0 || !active.load(std::memory_order_acquire) || !cfgEnabled.load(std::memory_order_acquire))
+        return base;
     const uint32_t hash = static_cast<uint32_t>(item);
 #if VI_AMMO_DIAG
     recordUnknown(hash, base);
 #endif
-    for (size_t i = 0; i < hookCount; ++i) {
-        if (hookSlots[i].hash == hash) return static_cast<int64_t>(hookSlots[i].target);
+    for (size_t i = 0; i < AmmoCount; ++i) {
+        if (AmmoHashes[i] == hash) {
+            const uint32_t target = hookTargets[i].load(std::memory_order_acquire);
+            return target ? static_cast<int64_t>(target) : base;
+        }
     }
     return base;
 }
@@ -618,6 +990,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     if (auto st = vise::fill_info(info, "vi-ammo-capacity", PluginVersion, "Nereziel"); st != VISE_OK) return st;
 
     const std::string cfgPath = defaultConfigPath();
+    cfgFile = cfgPath;
     const auto config = loadOrCreateConfig(cfgPath);
     if (config == ConfigLoad::Failed) {
         host.log(VISE_LOG_INFO, ("vi-ammo-capacity: cannot read or create config at " + cfgPath + ", nothing to override").c_str());
@@ -628,13 +1001,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     }
     host.log(VISE_LOG_INFO, ("vi-ammo-capacity: loaded config from " + cfgPath).c_str());
 
-    size_t configuredCount = 0;
-    for (const auto& e : entries) {
-        if (e.cap > 0) ++configuredCount;
-    }
-    if (!cfgEnabled || configuredCount == 0) {
-        host.log(VISE_LOG_INFO, "vi-ammo-capacity: disabled or no overrides configured");
-        return VISE_OK;
+    if (!cfgEnabled.load(std::memory_order_relaxed) || overrideCount() == 0) {
+        host.log(VISE_LOG_INFO, "vi-ammo-capacity: disabled or no overrides configured (can still be changed in-game)");
     }
 
     constexpr uint8_t expected[] = {0x56, 0x57, 0x48, 0x81, 0xec, 0x98, 0, 0, 0};
@@ -645,7 +1013,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     bool initialPending = applyStartup();
     active.store(true, std::memory_order_release);
 
-    if (cfgPatchContainers) {
+    {
         constexpr uint8_t catalogExpected[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28};
         if (host.register_hook(0x58A5EB0, &onCatalogActivated, &originalCatalogActivated, &catalogHook, catalogExpected) == VISE_OK) {
             host.log(VISE_LOG_INFO, "vi-ammo-capacity: catalog activation hook active (0x58A5EB0)");
@@ -665,6 +1033,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
                         }
                     }
                     if (stopWatcher.load(std::memory_order_acquire)) break;
+                    if (!cfgEnabled.load(std::memory_order_acquire)) continue;
 
                     const ContainerTable tbl = readContainerTable();
                     if (!tbl.valid()) continue;
@@ -673,6 +1042,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
                     bool anySwapped = false;
                     {
                         std::lock_guard<std::mutex> lock(patchMutex);
+                        if (!cfgEnabled.load(std::memory_order_relaxed)) continue;
                         if (pending) {
                             pending = ensureContainers(tbl, false, tableChanged, anySwapped);
                             if (!pending && !loggedInitialDone) {
@@ -693,15 +1063,27 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     host.log(VISE_LOG_INFO, "vi-ammo-capacity [diag]: unknown ammo hash logging enabled");
 #endif
 #endif
+
+    {
+        std::lock_guard<std::mutex> lock(saveMutex);
+        stopSaver = false;
+    }
+    if (cfgInGameMenu) {
+        vi_ammo::startNativeSettings(host, menuBackend);
+    } else {
+        host.log(VISE_LOG_INFO, "vi-ammo-capacity: in-game settings menu disabled by config");
+    }
     return VISE_OK;
 }
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*) {
+    vi_ammo::stopNativeSettings(host);
     active.store(false, std::memory_order_release);
     stopWatcher.store(true, std::memory_order_release);
     if (earlyWatcher.joinable()) {
         earlyWatcher.join();
     }
+    stopSaveWorker();
 #if VI_AMMO_DIAG
     if (diagTick.id != 0) {
         host.unregister_tick(diagTick);
