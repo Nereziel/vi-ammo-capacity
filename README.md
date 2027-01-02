@@ -86,6 +86,7 @@ The plugin is configured through `vi-ammo-capacity.ini`.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Enables ammunition capacity overrides. |
+| `in_game_menu` | `true` | Adds **VI Ammo Capacity** to **Pause → VISE Plugins** (requires VISE 1.2.6+). |
 | `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
 
 Setting an ammunition type to `0` or omitting it from `[ammo]` retains its original game limit.

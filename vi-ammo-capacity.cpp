@@ -112,6 +112,7 @@ std::thread earlyWatcher;
 // Changed at runtime by the in-game settings (under patchMutex); read lock-free by hooks.
 constexpr uint32_t MaxAllowedCap = 65535;
 std::atomic<bool> cfgEnabled{true};
+bool cfgInGameMenu = true;
 uint32_t cfgMaxCap = 9999;
 std::filesystem::path cfgFile;
 
@@ -168,6 +169,8 @@ constexpr std::string_view DefaultConfig = R"INI(; vi-ammo-capacity configuratio
 
 [general]
 enabled = true
+; Add VI Ammo Capacity to Pause > VISE Plugins (requires VISE 1.2.6+)
+in_game_menu = true
 ; Hard safety ceiling for any configured ammo limit (1..65535)
 max_cap = 9999
 
@@ -295,6 +298,7 @@ bool loadConfig(const std::filesystem::path& path) {
     if (!in.is_open()) return false;
 
     cfgEnabled.store(true, std::memory_order_relaxed);
+    cfgInGameMenu = true;
     cfgMaxCap = 9999;
     for (size_t i = 0; i < AmmoCount; ++i) {
         entries[i] = AmmoEntry{KnownAmmoTable[i].hash, KnownAmmoTable[i].name, 0, 0, 0, 0, false};
@@ -323,6 +327,10 @@ bool loadConfig(const std::filesystem::path& path) {
                     cfgEnabled.store(enabled, std::memory_order_relaxed);
                 } else {
                     host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'enabled' ('" + val + "')");
+                }
+            } else if (lk == "in_game_menu") {
+                if (!parseBool(val, cfgInGameMenu)) {
+                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'in_game_menu' ('" + val + "')");
                 }
             } else if (lk == "patch_containers") {
                 // Legacy key from older INIs; container patching is now always enabled.
@@ -1060,7 +1068,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
         std::lock_guard<std::mutex> lock(saveMutex);
         stopSaver = false;
     }
-    vi_ammo::startNativeSettings(host, menuBackend);
+    if (cfgInGameMenu) {
+        vi_ammo::startNativeSettings(host, menuBackend);
+    } else {
+        host.log(VISE_LOG_INFO, "vi-ammo-capacity: in-game settings menu disabled by config");
+    }
     return VISE_OK;
 }
 
