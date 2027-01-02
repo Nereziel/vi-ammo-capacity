@@ -99,9 +99,7 @@ Edits made directly to `vi-ammo-capacity.ini` while the game is running are load
 
 **Build SDK:** VISE 1.2.6.
 
-**Tested runner:** Darner **v2027.01.01.01**.
-
-**VISE 1.2.6:** SDK build target; in-game validation of the native settings integration is pending.
+**Tested with:** VISE **1.2.6**, Darner **v2027.01.01.01**.
 
 Avoid using other plugins that modify ammunition carry limits simultaneously, as they may cause conflicts.
 
