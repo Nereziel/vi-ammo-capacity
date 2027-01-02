@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -24,7 +25,7 @@
 
 namespace {
 
-constexpr std::string_view PluginVersion = "1.0.4";
+constexpr std::string_view PluginVersion = "1.0.5";
 // Set to 1 temporarily to log unknown ammo hashes seen by the capacity hook.
 #define VI_AMMO_DIAG 0
 
@@ -79,9 +80,11 @@ struct Slot {
 
 vise::Host host(nullptr);
 vise_handle_t hook{};
+vise_handle_t catalogHook{};
 uintptr_t gameBase{};
 std::atomic<bool> active{false};
 std::atomic<bool> stopWatcher{false};
+std::mutex patchMutex;
 std::thread earlyWatcher;
 
 bool cfgEnabled = true;
@@ -291,16 +294,32 @@ bool loadConfig(const std::filesystem::path& path) {
         std::string val = trim(std::string_view(t).substr(eq + 1));
         if (section == "general") {
             const std::string lk = lower(key);
-            if (lk == "enabled") parseBool(val, cfgEnabled);
-            else if (lk == "patch_containers") parseBool(val, cfgPatchContainers);
-            else if (lk == "max_cap") {
+            if (lk == "enabled") {
+                if (!parseBool(val, cfgEnabled)) {
+                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'enabled' ('" + val + "')");
+                }
+            } else if (lk == "patch_containers") {
+                if (!parseBool(val, cfgPatchContainers)) {
+                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'patch_containers' ('" + val + "')");
+                }
+            } else if (lk == "max_cap") {
                 uint32_t m = 0;
-                if (parseUInt(val, m) && m >= 1 && m <= 65535) cfgMaxCap = m;
+                if (parseUInt(val, m) && m >= 1 && m <= 65535) {
+                    cfgMaxCap = m;
+                } else {
+                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid max_cap '" + val + "' (expected 1..65535); keeping " + std::to_string(cfgMaxCap));
+                }
+            } else {
+                host.log(VISE_LOG_WARN, "vi-ammo-capacity: unknown [general] setting '" + key + "' ignored");
             }
         } else if (section == "ammo") {
             const size_t idx = findAmmoIndex(key);
             uint32_t cap = 0;
-            if (idx < AmmoCount && parseUInt(val, cap) && cap >= 1) {
+            if (idx >= AmmoCount) {
+                host.log(VISE_LOG_WARN, "vi-ammo-capacity: unknown [ammo] key '" + key + "' ignored");
+            } else if (!parseUInt(val, cap) || cap < 1) {
+                host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid ammo cap for '" + key + "': '" + val + "' (expected positive integer)");
+            } else {
                 entries[idx].cap = cap;
             }
         }
@@ -308,7 +327,11 @@ bool loadConfig(const std::filesystem::path& path) {
 
     if (in.bad()) return false;
     for (auto& e : entries) {
-        if (e.cap > cfgMaxCap) e.cap = cfgMaxCap;
+        if (e.cap > cfgMaxCap) {
+            host.log(VISE_LOG_WARN, std::string("vi-ammo-capacity: '") + e.name + "' cap " + std::to_string(e.cap) +
+                     " clamped to max_cap " + std::to_string(cfgMaxCap));
+            e.cap = cfgMaxCap;
+        }
     }
     return true;
 }
@@ -409,7 +432,8 @@ Cell findContainer(uint32_t hash) {
     return findContainer(readContainerTable(), hash);
 }
 
-bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply) {
+bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply, bool& didSwap) {
+    didSwap = false;
     const Cell cell = findContainer(tbl, e.hash);
     if (!cell.address || cell.value == 0) return false;
 
@@ -424,6 +448,7 @@ bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply
     if (cell.value <= cfgMaxCap && e.cap != cell.value) {
         if (swapCount(e.container, cell.value, e.cap)) {
             e.applied = e.cap;
+            didSwap = true;
             char line[192];
             std::snprintf(line, sizeof(line),
                           "vi-ammo-capacity: %s0x%08X (%s) %llu -> %u (container+hook)",
@@ -436,9 +461,9 @@ bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply
     return true;
 }
 
-bool ensureContainers(const ContainerTable& tbl, bool isReapply, bool tableChanged, bool& anyPatched) {
+bool ensureContainers(const ContainerTable& tbl, bool isReapply, bool tableChanged, bool& anySwapped) {
     bool stillPending = false;
-    anyPatched = false;
+    anySwapped = false;
     for (auto& e : entries) {
         if (e.cap == 0) continue;
         if (!isReapply && e.hasContainer) continue;
@@ -446,8 +471,9 @@ bool ensureContainers(const ContainerTable& tbl, bool isReapply, bool tableChang
             uint64_t cur = 0;
             if (readField(e.container, cur) && cur == e.applied) continue;
         }
-        if (patchEntryContainer(tbl, e, isReapply && e.hasContainer)) {
-            anyPatched = true;
+        bool didSwap = false;
+        if (patchEntryContainer(tbl, e, isReapply && e.hasContainer, didSwap)) {
+            if (didSwap) anySwapped = true;
         } else if (!e.hasContainer) {
             stillPending = true;
         }
@@ -544,6 +570,24 @@ void VISE_CALL onDiagTick(void*, double) {
 #endif
 #endif
 
+// ---- Catalog activation hook (GTA VI 1.0.2.1: FUN_1458a5eb0, called by SetCatalog 0x58A5DF0) ----
+// Re-applies container caps synchronously before save deserialization finishes.
+// Does not touch SetCatalog (0x58A5DF0) itself, avoiding conflicts with WardrobeStudioArchives.dll.
+#ifdef _WIN32
+using CatalogActivated = void(uintptr_t, uintptr_t, uintptr_t);
+CatalogActivated* originalCatalogActivated = nullptr;
+
+void onCatalogActivated(uintptr_t slot, uintptr_t load, uintptr_t oldCatalog) {
+    originalCatalogActivated(slot, load, oldCatalog);
+    if (!active.load(std::memory_order_acquire) || !cfgPatchContainers) return;
+    const ContainerTable tbl = readContainerTable();
+    if (!tbl.valid()) return;
+    bool anySwapped = false;
+    std::lock_guard<std::mutex> lock(patchMutex);
+    ensureContainers(tbl, true, true, anySwapped);
+}
+#endif
+
 // ---- Capacity hook ----
 using Limit = int64_t(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 Limit* original = nullptr;
@@ -602,42 +646,47 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     active.store(true, std::memory_order_release);
 
     if (cfgPatchContainers) {
-        stopWatcher.store(false, std::memory_order_release);
-        earlyWatcher = std::thread([initialPending]() {
-            constexpr uint64_t FastGuardDurationMs = 60000;
-            const uint64_t startMs = GetTickCount64();
-            bool pending = initialPending;
-            ContainerTable lastTbl = readContainerTable();
-            bool loggedInitialDone = !initialPending;
-            while (!stopWatcher.load(std::memory_order_acquire)) {
-                if (pending) {
-                    Sleep(5);
-                } else if (GetTickCount64() - startMs < FastGuardDurationMs) {
-                    Sleep(1);
-                } else {
-                    for (int i = 0; i < 10 && !stopWatcher.load(std::memory_order_acquire); ++i) {
-                        Sleep(100);
+        constexpr uint8_t catalogExpected[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28};
+        if (host.register_hook(0x58A5EB0, &onCatalogActivated, &originalCatalogActivated, &catalogHook, catalogExpected) == VISE_OK) {
+            host.log(VISE_LOG_INFO, "vi-ammo-capacity: catalog activation hook active (0x58A5EB0)");
+        } else {
+            host.log(VISE_LOG_WARN, "vi-ammo-capacity: catalog hook unavailable; relying on watcher fallback");
+            stopWatcher.store(false, std::memory_order_release);
+            earlyWatcher = std::thread([initialPending]() {
+                bool pending = initialPending;
+                ContainerTable lastTbl = readContainerTable();
+                bool loggedInitialDone = !initialPending;
+                while (!stopWatcher.load(std::memory_order_acquire)) {
+                    if (pending) {
+                        Sleep(5);
+                    } else {
+                        for (int i = 0; i < 10 && !stopWatcher.load(std::memory_order_acquire); ++i) {
+                            Sleep(100);
+                        }
                     }
-                }
-                if (stopWatcher.load(std::memory_order_acquire)) break;
+                    if (stopWatcher.load(std::memory_order_acquire)) break;
 
-                const ContainerTable tbl = readContainerTable();
-                if (!tbl.valid()) continue;
+                    const ContainerTable tbl = readContainerTable();
+                    if (!tbl.valid()) continue;
 
-                const bool tableChanged = !(tbl == lastTbl);
-                bool anyPatched = false;
-                if (pending) {
-                    pending = ensureContainers(tbl, false, tableChanged, anyPatched);
-                    if (!pending && !loggedInitialDone) {
-                        loggedInitialDone = true;
-                        host.log(VISE_LOG_INFO, "vi-ammo-capacity: all pending ammo containers patched");
+                    const bool tableChanged = !(tbl == lastTbl);
+                    bool anySwapped = false;
+                    {
+                        std::lock_guard<std::mutex> lock(patchMutex);
+                        if (pending) {
+                            pending = ensureContainers(tbl, false, tableChanged, anySwapped);
+                            if (!pending && !loggedInitialDone) {
+                                loggedInitialDone = true;
+                                host.log(VISE_LOG_INFO, "vi-ammo-capacity: all pending ammo containers patched");
+                            }
+                        } else {
+                            ensureContainers(tbl, true, tableChanged, anySwapped);
+                        }
                     }
-                } else {
-                    ensureContainers(tbl, true, tableChanged, anyPatched);
+                    if (tableChanged) lastTbl = tbl;
                 }
-                if (tableChanged) lastTbl = tbl;
-            }
-        });
+            });
+        }
     }
 #if VI_AMMO_DIAG
     host.register_tick(&onDiagTick, nullptr, &diagTick);
@@ -659,11 +708,18 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*) {
         diagTick = {};
     }
 #endif
+    if (catalogHook.id != 0) {
+        host.unregister_hook(catalogHook);
+        catalogHook = {};
+    }
     if (hook.id != 0) {
         host.unregister_hook(hook);
         hook = {};
     }
 #ifdef _WIN32
-    restoreAll();
+    {
+        std::lock_guard<std::mutex> lock(patchMutex);
+        restoreAll();
+    }
 #endif
 }

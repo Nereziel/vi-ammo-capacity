@@ -151,7 +151,9 @@ jobs:
         shell: pwsh
         run: |
           if ((Get-Item dist/vi-ammo-capacity.asi).Length -le 0) { throw 'Empty plugin' }
-          Compress-Archive -Path dist/vi-ammo-capacity.asi,dist/vi-ammo-capacity.ini -DestinationPath "vi-ammo-capacity-v${env:VERSION}-windows-x64.zip"
+          New-Item -ItemType Directory -Force -Path package/plugins | Out-Null
+          Copy-Item dist/vi-ammo-capacity.asi,dist/vi-ammo-capacity.ini -Destination package/plugins/
+          Compress-Archive -Path package/plugins -DestinationPath "vi-ammo-capacity-v${env:VERSION}-windows-x64.zip"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: vi-ammo-capacity-v${{ needs.prepare.outputs.version }}-windows-x64
@@ -192,7 +194,7 @@ jobs:
 
           1. Make sure VISE is installed, then close the game.
           2. Download the versioned ZIP under **Assets** (not the source code archive).
-          3. Extract `vi-ammo-capacity.asi` and `vi-ammo-capacity.ini` into your runner's `plugins/` directory. The INI is optional and is generated automatically if missing.
+          3. Extract the `plugins/` folder from the ZIP into your runner directory (contains `plugins/vi-ammo-capacity.asi` and `plugins/vi-ammo-capacity.ini`). The INI is optional and is generated automatically if missing.
           4. Edit the INI file to set your preferred ammunition limits, then restart the game.
 
           When updating, replace only the ASI to preserve your customized INI.

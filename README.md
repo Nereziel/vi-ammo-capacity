@@ -15,8 +15,8 @@ A lightweight, standalone VISE plugin for **GTA VI Story Mode** that allows you 
 
 - **Custom ammunition capacity** — increase or decrease individual ammunition carry limits.
 - **Inventory integration** — applies configured limits to matching inventory containers.
-- **Lightweight design** — no per-tick callback, no locks, single 104-byte lookup array.
-- **Automatic initialization & persistence** — applies inventory limits before save load and automatically re-applies them if another mod resets or rebuilds the item container table.
+- **Lightweight design** — no per-tick callback, no background thread when the catalog hook is active, single 144-byte lookup array.
+- **Automatic initialization & persistence** — applies inventory limits synchronously on catalog activation (before save load) and automatically re-applies them if another mod resets or rebuilds the item container table.
 - **Version validation** — checks the game build and hook signature before initialization.
 
 ## Showcase
