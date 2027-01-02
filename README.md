@@ -86,7 +86,6 @@ The plugin is configured through `vi-ammo-capacity.ini`.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Enables ammunition capacity overrides. |
-| `patch_containers` | `true` | Applies configured limits to inventory containers and automatically re-applies them if reset by another mod. |
 | `max_cap` | `9999` | Sets the maximum allowed configured capacity. |
 
 Setting an ammunition type to `0` or omitting it from `[ammo]` retains its original game limit.

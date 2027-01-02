@@ -100,7 +100,6 @@ jobs:
           c = configparser.ConfigParser(inline_comment_prefixes=(';', '#'))
           assert c.read('vi-ammo-capacity.ini')
           assert c.getboolean('general', 'enabled')
-          c.getboolean('general', 'patch_containers')
           ceiling = c.getint('general', 'max_cap')
           assert 1 <= ceiling <= 65535
           source = pathlib.Path('vi-ammo-capacity.cpp').read_text(encoding='utf-8')

@@ -111,7 +111,6 @@ std::thread earlyWatcher;
 
 // Changed at runtime by the in-game settings (under patchMutex); read lock-free by hooks.
 std::atomic<bool> cfgEnabled{true};
-bool cfgPatchContainers = true;
 uint32_t cfgMaxCap = 9999;
 std::filesystem::path cfgFile;
 
@@ -168,8 +167,6 @@ constexpr std::string_view DefaultConfig = R"INI(; vi-ammo-capacity configuratio
 
 [general]
 enabled = true
-; Also raise the matching inventory container max count (recommended)
-patch_containers = true
 ; Hard safety ceiling for any configured ammo limit (1..65535)
 max_cap = 9999
 
@@ -297,7 +294,6 @@ bool loadConfig(const std::filesystem::path& path) {
     if (!in.is_open()) return false;
 
     cfgEnabled.store(true, std::memory_order_relaxed);
-    cfgPatchContainers = true;
     cfgMaxCap = 9999;
     for (size_t i = 0; i < AmmoCount; ++i) {
         entries[i] = AmmoEntry{KnownAmmoTable[i].hash, KnownAmmoTable[i].name, 0, 0, 0, 0, false};
@@ -328,9 +324,7 @@ bool loadConfig(const std::filesystem::path& path) {
                     host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'enabled' ('" + val + "')");
                 }
             } else if (lk == "patch_containers") {
-                if (!parseBool(val, cfgPatchContainers)) {
-                    host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid boolean for 'patch_containers' ('" + val + "')");
-                }
+                // Legacy key from older INIs; container patching is now always enabled.
             } else if (lk == "max_cap") {
                 uint32_t m = 0;
                 if (parseUInt(val, m) && m >= 1 && m <= 65535) {
@@ -736,13 +730,13 @@ size_t overrideCount() {
 bool applyStartup() {
     publishHookTargets();
     bool anyPatched = false;
-    const bool anyPending = cfgPatchContainers && cfgEnabled.load(std::memory_order_relaxed) &&
+    const bool anyPending = cfgEnabled.load(std::memory_order_relaxed) &&
                             ensureContainers(readContainerTable(), false, true, anyPatched);
 
     char summary[192];
     std::snprintf(summary, sizeof(summary),
-                  "vi-ammo-capacity: active on %zu/%zu ammo types (enabled=%s, patch_containers=%s)",
-                  overrideCount(), AmmoCount, cfgEnabled.load() ? "on" : "off", cfgPatchContainers ? "on" : "off");
+                  "vi-ammo-capacity: active on %zu/%zu ammo types (enabled=%s)",
+                  overrideCount(), AmmoCount, cfgEnabled.load() ? "on" : "off");
     host.log(VISE_LOG_INFO, summary);
     return anyPending;
 }
@@ -894,7 +888,7 @@ void applyMenuEdits(const vi_ammo::MenuEdits& edits) {
         publishHookTargets();
 
 #ifdef _WIN32
-        if (cfgPatchContainers && gameBase) {
+        if (gameBase) {
             const ContainerTable tbl = readContainerTable();
             if (!cfgEnabled.load(std::memory_order_relaxed)) {
                 restoreAll();
@@ -962,8 +956,7 @@ CatalogActivated* originalCatalogActivated = nullptr;
 
 void onCatalogActivated(uintptr_t slot, uintptr_t load, uintptr_t oldCatalog) {
     originalCatalogActivated(slot, load, oldCatalog);
-    if (!active.load(std::memory_order_acquire) || !cfgPatchContainers) return;
-    if (!cfgEnabled.load(std::memory_order_acquire)) return;
+    if (!active.load(std::memory_order_acquire) || !cfgEnabled.load(std::memory_order_acquire)) return;
     const ContainerTable tbl = readContainerTable();
     if (!tbl.valid()) return;
     bool anySwapped = false;
@@ -1030,7 +1023,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api, vise_plugin_info_v1* info) {
     bool initialPending = applyStartup();
     active.store(true, std::memory_order_release);
 
-    if (cfgPatchContainers) {
+    {
         constexpr uint8_t catalogExpected[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28};
         if (host.register_hook(0x58A5EB0, &onCatalogActivated, &originalCatalogActivated, &catalogHook, catalogExpected) == VISE_OK) {
             host.log(VISE_LOG_INFO, "vi-ammo-capacity: catalog activation hook active (0x58A5EB0)");

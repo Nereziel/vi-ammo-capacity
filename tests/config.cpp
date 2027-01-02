@@ -29,7 +29,7 @@ int main() {
     std::ifstream packaged("vi-ammo-capacity.ini"); // text mode handles CRLF checkouts
     const std::string packagedText{std::istreambuf_iterator<char>(packaged), std::istreambuf_iterator<char>()};
     assert(packagedText == DefaultConfig);
-    assert(cfgEnabled.load() && cfgPatchContainers && cfgMaxCap == 9999);
+    assert(cfgEnabled.load() && cfgMaxCap == 9999);
     for (const auto& entry : entries) assert(entry.cap > 0);
     assert(entries[findAmmoIndex("smg")].cap == 900);
     // Repeated creation must not truncate or change even a default INI.
@@ -42,7 +42,7 @@ int main() {
     assert(createDefaultConfig(path) == ConfigCreation::Exists);
     assert(loadOrCreateConfig(path) == ConfigLoad::Loaded);
     assert(readBytes(path) == custom);
-    assert(!cfgEnabled.load() && !cfgPatchContainers && cfgMaxCap == 450);
+    assert(!cfgEnabled.load() && cfgMaxCap == 450);
     assert(entries[findAmmoIndex("smg")].cap == 450);
     assert(entries[findAmmoIndex("pistol")].cap == 123);
     assert(entries[findAmmoIndex("rifle")].cap == 0);
@@ -101,7 +101,7 @@ int main() {
     // Removing the INI makes the next launch regenerate defaults.
     assert(fs::remove(path));
     assert(loadOrCreateConfig(path) == ConfigLoad::Created);
-    assert(cfgEnabled.load() && cfgPatchContainers && cfgMaxCap == 9999);
+    assert(cfgEnabled.load() && cfgMaxCap == 9999);
     // A missing parent, directory in place of INI, or another I/O error
     // must never turn into an overwrite or a successful initialization.
     const auto missing = root / "missing" / "config.ini";
