@@ -81,6 +81,15 @@ constexpr KnownAmmo KnownAmmoTable[] = {
 constexpr size_t AmmoCount = std::size(KnownAmmoTable);
 static_assert(AmmoCount <= vi_ammo::MaxMenuAmmo, "settings menu capacity");
 
+// Flat hash array (72 bytes) derived at compile time from KnownAmmoTable so the
+// capacity hook scans ~1.1 cache lines instead of striding across string pointers.
+constexpr auto makeAmmoHashes() {
+    std::array<uint32_t, AmmoCount> out{};
+    for (size_t i = 0; i < AmmoCount; ++i) out[i] = KnownAmmoTable[i].hash;
+    return out;
+}
+alignas(64) constexpr auto AmmoHashes = makeAmmoHashes();
+
 struct AmmoEntry {
     uint32_t hash = 0;
     const char* name = nullptr;
@@ -109,7 +118,7 @@ std::filesystem::path cfgFile;
 // entries[] is guarded by patchMutex. The capacity hook only reads hookTargets
 // (indexed like KnownAmmoTable; 0 = no override), so runtime edits never race it.
 std::array<AmmoEntry, AmmoCount> entries{};
-std::array<std::atomic<uint32_t>, AmmoCount> hookTargets{};
+alignas(64) std::array<std::atomic<uint32_t>, AmmoCount> hookTargets{};
 
 #if VI_AMMO_DIAG
 constexpr size_t DiagSize = 64; // power of two
@@ -970,13 +979,14 @@ Limit* original = nullptr;
 
 int64_t capacity(uintptr_t owner, uintptr_t item, uintptr_t c, uintptr_t d) {
     const int64_t base = original(owner, item, c, d);
-    if (base <= 0 || !active.load(std::memory_order_acquire)) return base;
+    if (base <= 0 || !active.load(std::memory_order_acquire) || !cfgEnabled.load(std::memory_order_acquire))
+        return base;
     const uint32_t hash = static_cast<uint32_t>(item);
 #if VI_AMMO_DIAG
     recordUnknown(hash, base);
 #endif
     for (size_t i = 0; i < AmmoCount; ++i) {
-        if (KnownAmmoTable[i].hash == hash) {
+        if (AmmoHashes[i] == hash) {
             const uint32_t target = hookTargets[i].load(std::memory_order_acquire);
             return target ? static_cast<int64_t>(target) : base;
         }
