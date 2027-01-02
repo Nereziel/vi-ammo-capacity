@@ -58,7 +58,7 @@ int main() {
         "pistol = 123 ; fav\r\n"
         "unknown_ammo = 77\r\n";
     writeBytes(path, commented);
-    ConfigUpdates upd;
+    vi_ammo::MenuEdits upd;
     upd.enabled = true;
     upd.caps[findAmmoIndex("pistol")] = 350;
     upd.caps[findAmmoIndex("rpg")] = 0; // game default
@@ -77,7 +77,7 @@ int main() {
     assert(entries[findAmmoIndex("rpg")].cap == 0);
     // Missing sections are appended cleanly.
     writeBytes(path, "; only comment\n");
-    ConfigUpdates missingSec;
+    vi_ammo::MenuEdits missingSec;
     missingSec.enabled = false;
     missingSec.caps[findAmmoIndex("smg")] = 500;
     assert(saveConfigUpdates(path, missingSec));

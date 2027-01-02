@@ -110,6 +110,7 @@ std::mutex patchMutex;
 std::thread earlyWatcher;
 
 // Changed at runtime by the in-game settings (under patchMutex); read lock-free by hooks.
+constexpr uint32_t MaxAllowedCap = 65535;
 std::atomic<bool> cfgEnabled{true};
 uint32_t cfgMaxCap = 9999;
 std::filesystem::path cfgFile;
@@ -327,7 +328,7 @@ bool loadConfig(const std::filesystem::path& path) {
                 // Legacy key from older INIs; container patching is now always enabled.
             } else if (lk == "max_cap") {
                 uint32_t m = 0;
-                if (parseUInt(val, m) && m >= 1 && m <= 65535) {
+                if (parseUInt(val, m) && m >= 1 && m <= MaxAllowedCap) {
                     cfgMaxCap = m;
                 } else {
                     host.log(VISE_LOG_WARN, "vi-ammo-capacity: invalid max_cap '" + val + "' (expected 1..65535); keeping " + std::to_string(cfgMaxCap));
@@ -372,25 +373,6 @@ ConfigLoad loadOrCreateConfig(const std::filesystem::path& path) {
     }
 }
 
-struct ConfigUpdates {
-    std::optional<bool> enabled;
-    std::array<std::optional<uint32_t>, AmmoCount> caps{};
-
-    bool empty() const noexcept {
-        if (enabled) return false;
-        for (const auto& c : caps) {
-            if (c) return false;
-        }
-        return true;
-    }
-    void merge(const ConfigUpdates& newer) noexcept {
-        if (newer.enabled) enabled = newer.enabled;
-        for (size_t i = 0; i < AmmoCount; ++i) {
-            if (newer.caps[i]) caps[i] = newer.caps[i];
-        }
-    }
-};
-
 std::string updateIniLineValue(std::string_view line, std::string_view newValue) {
     // Preserve indentation, key spelling, separator spacing, and trailing comment.
     const size_t eq = line.find('=');
@@ -408,7 +390,7 @@ std::string updateIniLineValue(std::string_view line, std::string_view newValue)
     return out;
 }
 
-std::string updateConfigText(std::string_view existing, const ConfigUpdates& updates) {
+std::string updateConfigText(std::string_view existing, const vi_ammo::MenuEdits& updates) {
     const std::string_view nl = existing.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
     std::vector<std::string> lines;
     size_t pos = 0;
@@ -565,7 +547,7 @@ bool writeFileAtomic(const std::filesystem::path& path, std::string_view content
 #endif
 }
 
-bool saveConfigUpdates(const std::filesystem::path& path, const ConfigUpdates& updates) {
+bool saveConfigUpdates(const std::filesystem::path& path, const vi_ammo::MenuEdits& updates) {
     if (updates.empty()) return true;
     std::string existing;
     {
@@ -675,7 +657,7 @@ bool patchEntryContainer(const ContainerTable& tbl, AmmoEntry& e, bool isReapply
     e.applied = cell.value;
     e.hasContainer = true;
 
-    if (cell.value <= cfgMaxCap && e.cap != cell.value) {
+    if (cell.value <= MaxAllowedCap && e.cap != cell.value) {
         if (swapCount(e.container, cell.value, e.cap)) {
             e.applied = e.cap;
             didSwap = true;
@@ -818,13 +800,13 @@ void VISE_CALL onDiagTick(void*, double) {
 // ---- Background INI writer (lazy: only started when the player changes a setting in-game) ----
 std::mutex saveMutex;
 std::condition_variable saveCv;
-ConfigUpdates pendingSave{};
+vi_ammo::MenuEdits pendingSave{};
 bool stopSaver = false;
 std::thread saverThread;
 
 void runSaver() {
     for (;;) {
-        ConfigUpdates batch;
+        vi_ammo::MenuEdits batch;
         {
             std::unique_lock<std::mutex> lock(saveMutex);
             saveCv.wait(lock, [] { return stopSaver || !pendingSave.empty(); });
@@ -838,7 +820,7 @@ void runSaver() {
     }
 }
 
-void enqueueSave(const ConfigUpdates& updates) {
+void enqueueSave(const vi_ammo::MenuEdits& updates) {
     if (updates.empty()) return;
     {
         std::lock_guard<std::mutex> lock(saveMutex);
@@ -863,7 +845,7 @@ void stopSaveWorker() {
 
 // ---- Runtime updates from native in-game settings ----
 void applyMenuEdits(const vi_ammo::MenuEdits& edits) {
-    ConfigUpdates updates;
+    vi_ammo::MenuEdits updates;
     {
         std::lock_guard<std::mutex> lock(patchMutex);
         const bool wasEnabled = cfgEnabled.load(std::memory_order_relaxed);
